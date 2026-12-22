@@ -587,12 +587,35 @@ pub fn render_contact_sheet(
         let frac = if count == 1 { 0.5 } else { (i as f64 + 0.5) / count as f64 };
         let frame_idx = ((frac * total_frames as f64).floor() as u64).min(total_frames.saturating_sub(1));
         frame_list.push(frame_idx);
-        let frame_png = tmp_dir.join(format!("f_{i:03}.png"));
-        let res = render_exact_project_frame(&melt, project_path, &frame_png, frame_idx);
-        if let Err(e) = res {
-            let _ = fs::remove_dir_all(&tmp_dir);
-            return Err(e);
+    }
+
+    // Render tiles in parallel chunks (up to 4 concurrent melt workers) for faster contact sheets.
+    let workers = 4usize.min(count.max(1));
+    let mut render_err: Option<AppError> = None;
+    for chunk_start in (0..count).step_by(workers) {
+        let chunk_end = (chunk_start + workers).min(count);
+        let results: Vec<AppResult<()>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (chunk_start..chunk_end)
+                .map(|i| {
+                    let melt_ref = &melt;
+                    let frame_idx = frame_list[i];
+                    let frame_png = tmp_dir.join(format!("f_{i:03}.png"));
+                    s.spawn(move || render_exact_project_frame(melt_ref, project_path, &frame_png, frame_idx))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err(AppError::process("Worker thread panic no contact sheet."))))
+                .collect()
+        });
+        if let Some(err) = results.into_iter().find_map(Result::err) {
+            render_err = Some(err);
+            break;
         }
+    }
+    if let Some(e) = render_err {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(e);
     }
 
     let pattern = tmp_dir.join("f_%03d.png");

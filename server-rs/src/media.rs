@@ -517,7 +517,9 @@ pub fn export_video(
             .arg(format!("acodec={acodec}"))
             .arg(format!("ab={ab}"))
             .arg("pix_fmt=yuv420p")
-            .arg("movflags=+faststart");
+            .arg("movflags=+faststart")
+            .arg("real_time=-1")
+            .arg("threads=0");
 
         if vc.contains("qsv") {
             cmd.arg(format!("global_quality={crf}")).arg("preset=fast");

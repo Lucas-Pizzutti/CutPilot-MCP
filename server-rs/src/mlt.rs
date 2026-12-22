@@ -973,6 +973,16 @@ impl MltProject {
                             .filter(|e| e.name == "filter")
                             .filter_map(|e| e.get_prop("mlt_service"))
                             .collect();
+                        let filter_details: Vec<Value> = child
+                            .child_elements()
+                            .filter(|e| e.name == "filter")
+                            .map(|e| json!({
+                                "id": e.attr("id"),
+                                "service": e.get_prop("mlt_service"),
+                                "in": e.attr("in"),
+                                "out": e.attr("out"),
+                            }))
+                            .collect();
                         entries.push(json!({
                             "index": item_idx,
                             "type": "entry",
@@ -984,6 +994,7 @@ impl MltProject {
                             "out_s": (out_s * 1000.0).round() / 1000.0,
                             "duration_s": (dur_s * 1000.0).round() / 1000.0,
                             "filters": filters,
+                            "filter_details": filter_details,
                         }));
                         cursor += dur_s;
                         item_idx += 1;
@@ -996,6 +1007,16 @@ impl MltProject {
                 .filter(|e| e.name == "filter")
                 .filter_map(|e| e.get_prop("mlt_service"))
                 .collect();
+            let track_filter_details: Vec<Value> = pl
+                .child_elements()
+                .filter(|e| e.name == "filter")
+                .map(|e| json!({
+                    "id": e.attr("id"),
+                    "service": e.get_prop("mlt_service"),
+                    "in": e.attr("in"),
+                    "out": e.attr("out"),
+                }))
+                .collect();
             max_dur = max_dur.max(cursor);
             tracks.push(json!({
                 "id": pl_id,
@@ -1003,6 +1024,7 @@ impl MltProject {
                 "is_audio": pl.get_prop("kdenlive:audio_track").as_deref() == Some("1"),
                 "duration_s": (cursor * 1000.0).round() / 1000.0,
                 "filters": track_filters,
+                "filter_details": track_filter_details,
                 "entries": entries,
             }));
         }

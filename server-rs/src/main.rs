@@ -38,7 +38,7 @@ fn handle_request(req: &Value) -> Option<Value> {
                         "name": SERVER_NAME,
                         "version": SERVER_VERSION
                     },
-                    "instructions": "Regra padrão: sempre preserve a resolução, proporção (aspect ratio) e FPS originais da mídia de entrada (prefira kdenlive_auto_project_from_media ou match_media em kdenlive_create_project) e NÃO adicione bordas pretas, letterbox ou pillarbox (ex.: frei0r.letterb0xed, crop/pad com barras), a não ser que o usuário solicite explicitamente. Use kdenlive_list_effects, kdenlive_inspect_effect e kdenlive_list_assets para descobrir os 625+ filtros nativos, LUTs, presets, lumas, overlays e SFX."
+                    "instructions": "Regra 1 (Contexto ambíguo): quando o usuário chamar /kdenlive ou pedir uma edição vaga/com pouco contexto (ex.: 'edita isso', 'faz uma edição legal', 'melhora esse vídeo'), faça primeiro perguntas objetivas e curtas (múltipla escolha ou bullets) sobre estilo desejado, movimento de câmera/zoom (sem zoom vs push-in/impacto), cor/VFX, áudio/voz/SFX e texto/legendas/transições antes de editar. Se o pedido já for claro, execute direto. Regra 2 (Resolução e enquadramento): sempre preserve a resolução, proporção (aspect ratio) e FPS originais da mídia de entrada (prefira kdenlive_auto_project_from_media ou match_media) e NÃO adicione bordas pretas, letterbox ou pillarbox (ex.: frei0r.letterb0xed, crop/pad com barras), salvo pedido explícito. Use kdenlive_list_effects, kdenlive_inspect_effect e kdenlive_list_assets para descobrir filtros, LUTs, presets, lumas, overlays e SFX."
                 }
             }))
         }

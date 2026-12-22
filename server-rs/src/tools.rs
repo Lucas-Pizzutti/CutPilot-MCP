@@ -1056,13 +1056,23 @@ pub fn dispatch(name: &str, args: &Value) -> AppResult<Value> {
             let pos_s = args.get("position_tc").map(|v| parse_time_value(Some(v), fps));
 
             let (pid, dur_s, _) = import_media_internal(&mut proj, &ov_path_str, None, None)?;
-            let clip_dur = if args.get("duration").is_some() {
+            let mut clip_dur = if args.get("duration").is_some() {
                 parse_time_value(args.get("duration"), fps).min(dur_s).max(0.04)
             } else {
                 dur_s
             };
+            let clamp_to_video = opt_bool(args, "clamp_to_video", true);
+            let mut clamped_to_video = false;
             let pl_id = proj.resolve_track_id(track)?;
             let base_pl_id = proj.resolve_track_id(base_track)?;
+            if clamp_to_video {
+                let v_dur = proj.playlist_duration(&base_pl_id);
+                let start_s = pos_s.unwrap_or_else(|| proj.playlist_duration(&pl_id));
+                if v_dur > 0.0 && start_s < v_dur && start_s + clip_dur > v_dur {
+                    clip_dur = (v_dur - start_s).max(0.04);
+                    clamped_to_video = true;
+                }
+            }
             let (entry_idx, in_f, out_f) = append_clip_entry(&mut proj, &pl_id, &pid, 0.0, clip_dur, pos_s)?;
             if opacity < 0.999 {
                 let mut params = serde_json::Map::new();
@@ -1083,6 +1093,8 @@ pub fn dispatch(name: &str, args: &Value) -> AppResult<Value> {
                 "blend_mode": blend_name,
                 "compositing": compositing,
                 "opacity": opacity,
+                "duration_s": (clip_dur * 1000.0).round() / 1000.0,
+                "clamped_to_video": clamped_to_video,
                 "entry_index": entry_idx,
                 "in": in_f,
                 "out": out_f,
@@ -1483,12 +1495,130 @@ pub fn dispatch(name: &str, args: &Value) -> AppResult<Value> {
             )
         }
 
+        "kdenlive_normalize_audio" => {
+            let mut proj = MltProject::load(req_str(args, "project_path")?)?;
+            let track = opt_str(args, "track").unwrap_or("A1");
+            let entry_idx_opt = args.get("entry_index").and_then(Value::as_u64).map(|v| v as usize);
+            let target_lufs = opt_f64(args, "target_lufs", -14.0);
+            let media_path = if let Some(mp) = opt_str(args, "media_path") {
+                mp.to_string()
+            } else {
+                let pl_id = proj.resolve_track_id(track)?;
+                let pl = proj.root.find_child_with_attr("playlist", "id", &pl_id)
+                    .ok_or_else(|| AppError::not_found(format!("Faixa '{track}' não encontrada.")))?;
+                let first_entry = if let Some(idx) = entry_idx_opt {
+                    pl.playlist_item_indices().get(idx).and_then(|&ri| match pl.children.get(ri) {
+                        Some(XmlNode::Element(el)) if el.name == "entry" => Some(el),
+                        _ => None,
+                    })
+                } else {
+                    pl.child_elements().find(|e| e.name == "entry")
+                }.ok_or_else(|| AppError::not_found("Nenhum clipe de áudio encontrado na faixa para medir."))?;
+                let pid = first_entry.attr("producer").unwrap_or("");
+                let prod = proj.find_producer(pid)
+                    .ok_or_else(|| AppError::not_found(format!("Producer '{pid}' não encontrado.")))?;
+                prod.get_prop("resource")
+                    .ok_or_else(|| AppError::not_found("Producer sem atributo 'resource'."))?
+            };
+            let analysis = analyze_audio(&media_path, target_lufs)?;
+            let gain = analysis.get("recommended_linear_gain").and_then(Value::as_f64).unwrap_or(1.0);
+            let mut params = serde_json::Map::new();
+            params.insert("level".to_string(), json!(gain));
+            let (pl_id, flt_id) = push_filter_to_target(&mut proj, track, entry_idx_opt, "volume", &params, None, None)?;
+            proj.save()?;
+            Ok(json!({
+                "status": "audio_normalized",
+                "filter_id": flt_id,
+                "track": pl_id,
+                "entry_index": entry_idx_opt,
+                "media_path": media_path,
+                "applied_linear_gain": gain,
+                "analysis": analysis,
+            }))
+        }
+
+        "kdenlive_add_cross_transition" => {
+            let mut proj = MltProject::load(req_str(args, "project_path")?)?;
+            let fps = proj.fps();
+            let from_track = opt_str(args, "from_track").unwrap_or("V1");
+            let to_track = opt_str(args, "to_track").unwrap_or("V2");
+            let overlap_s = opt_f64(args, "overlap_s", 0.5).max(0.08);
+            let service = opt_str(args, "mlt_service").unwrap_or("luma");
+            let softness = opt_f64(args, "softness", 0.15).clamp(0.0, 1.0);
+            let reverse = opt_bool(args, "reverse", false);
+            let media_path = req_str(args, "media_path")?;
+            let norm_media = norm_path(Path::new(media_path));
+
+            let from_pl_id = proj.resolve_track_id(from_track)?;
+            let to_pl_id = proj.resolve_track_id(to_track)?;
+            let from_end_s = proj.playlist_duration(&from_pl_id);
+            let start_s = (from_end_s - overlap_s).max(0.0);
+            let (pid, dur_s, _) = import_media_internal(&mut proj, &norm_media, None, None)?;
+            let in_s = parse_time_value(args.get("in_tc"), fps);
+            let out_s = if args.get("out_tc").is_some() {
+                parse_time_value(args.get("out_tc"), fps)
+            } else {
+                dur_s
+            };
+            let (entry_idx, in_f_str, out_f_str) = append_clip_entry(&mut proj, &to_pl_id, &pid, in_s, out_s, Some(start_s))?;
+
+            let a_idx = proj.track_tractor_index(&from_pl_id)
+                .ok_or_else(|| AppError::not_found(format!("Faixa '{from_pl_id}' não está no tractor.")))?;
+            let b_idx = proj.track_tractor_index(&to_pl_id)
+                .ok_or_else(|| AppError::not_found(format!("Faixa '{to_pl_id}' não está no tractor.")))?;
+            let tr_in_f = seconds_to_frames(start_s, fps);
+            let tr_out_f = seconds_to_frames(from_end_s, fps).saturating_sub(1).max(tr_in_f);
+            let tr_id = format!("xtrans_{}", &Uuid::new_v4().simple().to_string()[..8]);
+
+            let mut tr = XmlElement::with_attrs(
+                "transition",
+                vec![
+                    ("id", tr_id.clone()),
+                    ("in", tr_in_f.to_string()),
+                    ("out", tr_out_f.to_string()),
+                ],
+            );
+            tr.set_prop("mlt_service", service);
+            tr.set_prop("a_track", a_idx.to_string());
+            tr.set_prop("b_track", b_idx.to_string());
+            if service == "luma" {
+                tr.set_prop("softness", format!("{softness:.3}"));
+                tr.set_prop("reverse", if reverse { "1" } else { "0" });
+                if let Some(luma_name) = opt_str(args, "luma_name") {
+                    let luma_path = resolve_asset_file("lumas", luma_name, &["pgm", "png", "jpg", "jpeg"], opt_str(args, "assets_dir"))?;
+                    tr.set_prop("resource", norm_path(&luma_path));
+                }
+            }
+            let main_idx = proj.main_tractor_index().ok_or_else(|| AppError::xml("Tractor principal não encontrado."))?;
+            if let Some(XmlNode::Element(main_tr)) = proj.root.children.get_mut(main_idx) {
+                main_tr.push_child(tr);
+            }
+            proj.save()?;
+            Ok(json!({
+                "status": "cross_transition_added",
+                "transition_id": tr_id,
+                "mlt_service": service,
+                "luma_name": opt_str(args, "luma_name"),
+                "from_track": from_pl_id,
+                "to_track": to_pl_id,
+                "a_track": a_idx,
+                "b_track": b_idx,
+                "entry_index": entry_idx,
+                "clip_in": in_f_str,
+                "clip_out": out_f_str,
+                "overlap_start_s": (start_s * 1000.0).round() / 1000.0,
+                "overlap_end_s": (from_end_s * 1000.0).round() / 1000.0,
+                "transition_in_frame": tr_in_f,
+                "transition_out_frame": tr_out_f,
+            }))
+        }
+
         other => Err(AppError::invalid_arg(format!("Ferramenta desconhecida: {other}"))),
     }
 }
 
 // ---------------------------------------------------------------------------
-// MCP tool schemas (44 tools)
+// MCP tool schemas (46 tools)
 // ---------------------------------------------------------------------------
 
 pub fn list_tools() -> Value {
@@ -2017,6 +2147,7 @@ pub fn list_tools() -> Value {
                     "opacity": { "type": "number", "default": 1.0 },
                     "position_tc": {},
                     "duration": {},
+                    "clamp_to_video": { "type": "boolean", "default": true, "description": "Corta automaticamente o overlay no fim da faixa base para evitar sobra/frames vazios." },
                     "assets_dir": { "type": "string" }
                 },
                 "required": ["project_path", "overlay"]
@@ -2133,7 +2264,7 @@ pub fn list_tools() -> Value {
         },
         {
             "name": "kdenlive_render_contact_sheet",
-            "description": "Renderiza um mosaico (contact sheet) de frames exatos da timeline editada do projeto .kdenlive (com efeitos, zooms e overlays aplicados) via melt + ffmpeg.",
+            "description": "Renderiza em paralelo (até 4 workers) um mosaico da timeline editada do projeto .kdenlive (com efeitos, zooms e overlays aplicados) via melt + ffmpeg.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2144,6 +2275,43 @@ pub fn list_tools() -> Value {
                     "thumb_width": { "type": "integer", "default": 640 }
                 },
                 "required": ["project_path", "output_path"]
+            }
+        },
+        {
+            "name": "kdenlive_normalize_audio",
+            "description": "Mede o áudio via EBU R128/volumedetect e aplica automaticamente o filtro volume seguro sem clipping nem avisos do buffer sink.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track": { "type": "string", "default": "A1" },
+                    "entry_index": { "type": "integer" },
+                    "media_path": { "type": "string" },
+                    "target_lufs": { "type": "number", "default": -14.0 }
+                },
+                "required": ["project_path"]
+            }
+        },
+        {
+            "name": "kdenlive_add_cross_transition",
+            "description": "Atalho 1-chamada para transição A/B real com sobreposição: insere o próximo clipe em V2 (to_track) sobrepondo o final de V1 (from_track) e adiciona transição luma (dissolve/wipe/iris) ou qtblend.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "media_path": { "type": "string" },
+                    "from_track": { "type": "string", "default": "V1" },
+                    "to_track": { "type": "string", "default": "V2" },
+                    "in_tc": {},
+                    "out_tc": {},
+                    "overlap_s": { "type": "number", "default": 0.5 },
+                    "mlt_service": { "type": "string", "default": "luma" },
+                    "luma_name": { "type": "string", "description": "Máscara wipe opcional de assets/lumas/ (sem luma_name = dissolve suave)." },
+                    "softness": { "type": "number", "default": 0.15 },
+                    "reverse": { "type": "boolean", "default": false },
+                    "assets_dir": { "type": "string" }
+                },
+                "required": ["project_path", "media_path"]
             }
         }
     ])
