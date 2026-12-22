@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kdenlive": {
+      "command": "./bin/kdenlive-mcp.exe",
+      "args": []
+    }
+  }
+}

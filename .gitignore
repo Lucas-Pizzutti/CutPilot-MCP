@@ -1,0 +1,16 @@
+# Rust build cache
+server-rs/target/
+
+# Backup binaries / editor files
+*.old
+*.old*
+*.bak
+*.kdenlive~
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local user editing projects
+projeto_*/

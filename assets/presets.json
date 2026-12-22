@@ -1,0 +1,173 @@
+{
+  "version": "1.0",
+  "note": "Todos os presets preservam a resolução, proporção e FPS originais do vídeo (ZERO barras pretas/letterbox).",
+  "presets": {
+    "teal_and_gold": {
+      "category": "color",
+      "description": "Look cinematográfico Twilight Teal & Golden Champagne (sombras frias azuladas, luzes quentes douradas).",
+      "filters": [
+        {
+          "mlt_service": "avfilter.colorbalance",
+          "params": {
+            "av.rs": -0.07, "av.gs": -0.01, "av.bs": 0.09,
+            "av.rm": -0.02, "av.gm": 0.01, "av.bm": 0.04,
+            "av.rh": 0.10, "av.gh": 0.04, "av.bh": -0.06
+          }
+        },
+        {
+          "mlt_service": "avfilter.eq",
+          "params": { "av.contrast": 1.18, "av.saturation": 1.28, "av.gamma": 1.02 }
+        }
+      ]
+    },
+    "cinema_contrast": {
+      "category": "color",
+      "description": "Contraste e nitidez limpos de cinema sem alterar fortemente a paleta original.",
+      "filters": [
+        { "mlt_service": "avfilter.eq", "params": { "av.contrast": 1.16, "av.saturation": 1.14, "av.gamma": 1.0 } },
+        { "mlt_service": "avfilter.unsharp", "params": { "av.lx": 5, "av.ly": 5, "av.la": 0.55 } }
+      ]
+    },
+    "moody_midnight": {
+      "category": "color",
+      "description": "Atmosfera noturna profunda com azuis safira e contraste suave.",
+      "filters": [
+        {
+          "mlt_service": "avfilter.colorbalance",
+          "params": {
+            "av.rs": -0.08, "av.gs": -0.02, "av.bs": 0.12,
+            "av.rm": -0.04, "av.gm": -0.01, "av.bm": 0.07,
+            "av.rh": 0.03, "av.gh": 0.01, "av.bh": 0.02
+          }
+        },
+        { "mlt_service": "avfilter.eq", "params": { "av.contrast": 1.20, "av.brightness": -0.03, "av.saturation": 1.18, "av.gamma": 0.96 } },
+        { "mlt_service": "avfilter.vignette", "params": { "av.angle": 0.68 } }
+      ]
+    },
+    "vintage_35mm": {
+      "category": "color",
+      "description": "Visual analógico 35mm com tons quentes suaves, grão orgânico e vinheta leve.",
+      "filters": [
+        {
+          "mlt_service": "avfilter.colorbalance",
+          "params": {
+            "av.rs": 0.05, "av.gs": 0.02, "av.bs": -0.04,
+            "av.rh": 0.08, "av.gh": 0.04, "av.bh": -0.06
+          }
+        },
+        { "mlt_service": "avfilter.eq", "params": { "av.contrast": 1.08, "av.saturation": 0.90, "av.gamma": 1.05 } },
+        { "mlt_service": "frei0r.filmgrain", "params": { "0": 0.16, "1": 0.55, "2": 0.50, "3": 0.45, "4": 0.0 } },
+        { "mlt_service": "avfilter.vignette", "params": { "av.angle": 0.62 } }
+      ]
+    },
+    "cyberpunk_neon": {
+      "category": "color",
+      "description": "Estética cyberpunk vibrante com sombras ciano/azul elétrico e altas-luzes magenta.",
+      "filters": [
+        {
+          "mlt_service": "avfilter.colorbalance",
+          "params": {
+            "av.rs": -0.10, "av.gs": 0.02, "av.bs": 0.14,
+            "av.rm": 0.02, "av.gm": -0.04, "av.bm": 0.10,
+            "av.rh": 0.12, "av.gh": -0.05, "av.bh": 0.08
+          }
+        },
+        { "mlt_service": "avfilter.eq", "params": { "av.contrast": 1.24, "av.saturation": 1.48, "av.gamma": 1.02 } },
+        { "mlt_service": "frei0r.softglow", "params": { "0": 0.36, "1": 0.66, "2": 0.85, "3": 0.0 } }
+      ]
+    },
+    "golden_hour": {
+      "category": "color",
+      "description": "Luz dourada de pôr do sol quente e acolhedora.",
+      "filters": [
+        {
+          "mlt_service": "avfilter.colorbalance",
+          "params": {
+            "av.rs": 0.03, "av.gs": 0.01, "av.bs": -0.05,
+            "av.rm": 0.06, "av.gm": 0.02, "av.bm": -0.06,
+            "av.rh": 0.12, "av.gh": 0.05, "av.bh": -0.09
+          }
+        },
+        { "mlt_service": "avfilter.eq", "params": { "av.contrast": 1.12, "av.saturation": 1.22, "av.gamma": 1.04 } }
+      ]
+    },
+    "bw_noir": {
+      "category": "color",
+      "description": "Preto e branco dramático de alto contraste com grão sutil.",
+      "filters": [
+        { "mlt_service": "avfilter.eq", "params": { "av.saturation": 0.0, "av.contrast": 1.32, "av.gamma": 0.96 } },
+        { "mlt_service": "frei0r.filmgrain", "params": { "0": 0.14, "1": 0.5, "2": 0.5, "3": 0.5, "4": 0.0 } },
+        { "mlt_service": "avfilter.vignette", "params": { "av.angle": 0.72 } }
+      ]
+    },
+    "crisp_detail": {
+      "category": "enhance",
+      "description": "Realce de micro-contraste e nitidez sem artefatos.",
+      "filters": [
+        { "mlt_service": "avfilter.unsharp", "params": { "av.lx": 5, "av.ly": 5, "av.la": 0.70 } }
+      ]
+    },
+    "dreamy_glow": {
+      "category": "vfx",
+      "description": "Halation/bloom mágico suave em luzes altas (auroras, lanternas, neons, sol).",
+      "filters": [
+        { "mlt_service": "frei0r.softglow", "params": { "0": 0.40, "1": 0.64, "2": 0.82, "3": 0.0 } }
+      ]
+    },
+    "rgb_glitch_hit": {
+      "category": "vfx",
+      "description": "Aberração cromática / RGB split de impacto (use com in_tc/out_tc curtos de 0.15s–0.35s).",
+      "filters": [
+        { "mlt_service": "avfilter.rgbashift", "params": { "av.rh": 8, "av.bh": -8, "av.rv": 2, "av.bv": -2 } }
+      ]
+    },
+    "rgb_glitch_reverse": {
+      "category": "vfx",
+      "description": "RGB split invertido para segundo impacto/corte.",
+      "filters": [
+        { "mlt_service": "avfilter.rgbashift", "params": { "av.rh": -7, "av.bh": 7 } }
+      ]
+    },
+    "film_grain_subtle": {
+      "category": "vfx",
+      "description": "Textura orgânica de grão 35mm sutil para eliminar banding em céus e gradientes.",
+      "filters": [
+        { "mlt_service": "frei0r.filmgrain", "params": { "0": 0.12, "1": 0.5, "2": 0.5, "3": 0.6, "4": 0.0 } }
+      ]
+    },
+    "vignette_soft": {
+      "category": "vfx",
+      "description": "Vinheta oval atmosférica discreta destacando o centro da cena.",
+      "filters": [
+        { "mlt_service": "avfilter.vignette", "params": { "av.angle": 0.68 } }
+      ]
+    },
+    "clean_voice_podcast": {
+      "category": "audio",
+      "description": "Voz clara para YouTube/Podcast: filtro passa-alta, leve corpo, presença nos agudos e compressão suave.",
+      "filters": [
+        { "mlt_service": "avfilter.highpass", "params": { "av.f": 85 } },
+        { "mlt_service": "avfilter.bass", "params": { "av.f": 160, "av.g": 2.5 } },
+        { "mlt_service": "avfilter.treble", "params": { "av.f": 4500, "av.g": 3.0 } },
+        { "mlt_service": "avfilter.acompressor", "params": { "av.threshold": 0.125, "av.ratio": 3.0, "av.attack": 10, "av.release": 120, "av.makeup": 2.0 } }
+      ]
+    },
+    "cinema_audio_master": {
+      "category": "audio",
+      "description": "Masterização cinematográfica com graves encorpados, brilho aéreo e ganho limpo.",
+      "filters": [
+        { "mlt_service": "avfilter.bass", "params": { "av.f": 90, "av.g": 5.0 } },
+        { "mlt_service": "avfilter.treble", "params": { "av.f": 7000, "av.g": 3.5 } },
+        { "mlt_service": "avfilter.aecho", "params": { "av.in_gain": 0.85, "av.out_gain": 0.25, "av.delays": "180|360", "av.decays": "0.35|0.20" } },
+        { "mlt_service": "volume", "params": { "level": 3.0 } }
+      ]
+    },
+    "spatial_hall_reverb": {
+      "category": "audio",
+      "description": "Ambiência etérea de sala/salão usando eco estéreo difuso.",
+      "filters": [
+        { "mlt_service": "avfilter.aecho", "params": { "av.in_gain": 0.80, "av.out_gain": 0.32, "av.delays": "210|420", "av.decays": "0.42|0.26" } }
+      ]
+    }
+  }
+}
