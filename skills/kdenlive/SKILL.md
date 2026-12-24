@@ -3,7 +3,7 @@ name: kdenlive
 description: Cria, edita, analisa, pré-visualiza e exporta projetos de vídeo do Kdenlive (.kdenlive / MLT XML) usando o servidor MCP nativo em Rust (kdenlive-mcp.exe). Ative sempre que o usuário pedir para editar vídeos no Kdenlive, montar timelines, cortar clipes, remover silêncios, detectar cenas/batidas, aplicar LUTs/presets/efeitos/overlays/SFX/keyframes/Ken Burns/transições, importar legendas SRT, fazer corte lossless ou exportar com aceleração de GPU.
 ---
 
-# Kdenlive Workflow Skill (Rust MCP v0.4.0 — 46 ferramentas)
+# Kdenlive Workflow Skill (Rust MCP v0.7.2 — 64 ferramentas)
 
 Use as ferramentas do servidor MCP `kdenlive` (executável nativo em Rust `kdenlive-mcp.exe`) para manipular projetos `.kdenlive` (MLT XML), descobrir e aplicar efeitos/LUTs/overlays/SFX da biblioteca `assets/`, analisar mídia em paralelo e executar operações rápidas com `ffmpeg`/`melt`.
 
@@ -29,8 +29,9 @@ Se o usuário invocar `/kdenlive` com **pouco contexto ou pedido ambíguo** (ex.
 
 2. **Criar ou inspecionar projeto**:
    - **Regra padrão de resolução e enquadramento:** prefira `kdenlive_auto_project_from_media` (ou `kdenlive_create_project` com `match_media`) para copiar exatamente resolução, proporção (*aspect ratio*) e FPS do vídeo original, **salvo pedido explícito de outro formato/resolução**.
-   - Projeto existente: sempre chame `kdenlive_inspect_project` **antes** de editar (retorna IDs, faixas, `filter_details` com `id`/`in`/`out`, `tractor_track_order`, mídias faltando e marcadores).
-   - Use `kdenlive_add_track` e `kdenlive_add_marker`.
+   - Projeto existente: sempre chame `kdenlive_inspect_project` **antes** de editar (em projetos grandes, passe `summary_only=true` ou `track="V1"` para economizar tokens).
+   - Histórico e segurança: cada save grava snapshot automático em `.<projeto>.kdenlive.history/`; use `kdenlive_list_snapshots` e `kdenlive_undo` para desfazer alterações.
+   - Use `kdenlive_add_track`, `kdenlive_remove_track`, `kdenlive_set_track_state`, `kdenlive_add_marker`, `kdenlive_remove_marker` e `kdenlive_export_chapters` (`youtube`, `ffmetadata`, `json`).
 
 3. **Inspecionar mídia e analisar rápido**:
    - Um arquivo: `kdenlive_probe_media`. Vários em paralelo: `kdenlive_probe_batch`.
@@ -38,25 +39,32 @@ Se o usuário invocar `/kdenlive` com **pouco contexto ou pedido ambíguo** (ex.
    - Cortes automáticos: `kdenlive_detect_scenes` e `kdenlive_detect_silence`.
    - Corte simples sem efeitos/reencode: `kdenlive_lossless_cut` (`ffmpeg -c copy`).
    - Transcrição (Whisper): `kdenlive_extract_audio` (`format="wav"`, `sample_rate=16000`, `mono=true`).
-   - Vídeos pesados (4K): `kdenlive_generate_proxy` antes da edição.
+   - Vídeos pesados (4K): gere proxy com `kdenlive_generate_proxy` e alterne entre proxy e original com `kdenlive_swap_proxy` (`to_proxy` / `to_original` / `all=true`).
+   - Vídeos tremidos: estabilize antes de importar com `kdenlive_stabilize_video` (2-pass `vidstab` com GPU).
 
 4. **Montar, estilizar e refinar a timeline**:
-   - Cortes e organização: `kdenlive_auto_cut_silence`, `kdenlive_import_media`, `kdenlive_add_clip`, `kdenlive_trim_clip`, `kdenlive_split_clip`, `kdenlive_move_clip`, `kdenlive_remove_clip`, `kdenlive_add_gap`.
-   - Legendas/Textos: `kdenlive_add_title` ou `kdenlive_import_subtitles` (`.srt` nativo em Rust).
+   - **Lotes rápidos:** quando precisar aplicar 3+ edições seguidas no mesmo projeto, agrupe em `kdenlive_batch_edit` (1 leitura/escrita atômica com rollback automático).
+   - Cortes e organização (use `auto_link=true` ou `linked_tracks=["A1"]` para manter vídeo e áudio sincronizados!): `kdenlive_auto_cut_silence`, `kdenlive_import_media`, `kdenlive_add_clip`, `kdenlive_trim_clip`, `kdenlive_split_clip`, `kdenlive_move_clip`, `kdenlive_remove_clip`, `kdenlive_add_gap`.
+   - Legendas/Textos: `kdenlive_add_title` (`qtext` ou `kdenlivetitle` editável na GUI), `kdenlive_update_title`, `kdenlive_import_subtitles` (`.srt` em títulos) ou `kdenlive_add_styled_subtitles` (converte `.srt` em `.ass` estilizado com presets `reels_bold`, `cinema_clean`, `box_caption` e `karaoke_highlight`!).
    - Velocidade: `kdenlive_add_speed` (`timewarp`).
-   - Efeitos, LUTs, movimento e transições:
+   - Efeitos, LUTs, chroma key, movimento, áudio e transições:
      - Presets prontos (sem barras pretas): `kdenlive_apply_effect_preset` (com `intensity`).
      - LUTs 3D `.cube`/`.3dl`: `kdenlive_apply_lut`.
+     - Chroma key (fundo verde/azul + despill): `kdenlive_add_chroma_key`.
+     - Fades rápidos (vídeo/áudio): `kdenlive_add_fade`.
+     - PiP / Split-screen / Posição / Escala / Rotação: `kdenlive_transform_clip`.
+     - Audio ducking automático na música: `kdenlive_duck_audio`.
      - Câmera/Zoom opcional (só quando fizer sentido ou pedido): `kdenlive_apply_ken_burns`.
      - Animações exatas por frame: `kdenlive_add_keyframes`.
-     - Filtros individuais e limpeza: `kdenlive_add_filter` e `kdenlive_remove_filter` (use o `id` de `filter_details`).
+     - Filtros individuais e limpeza: `kdenlive_add_filter`, `kdenlive_update_filter` e `kdenlive_remove_filter` (use o `id` de `filter_details`).
      - Overlays (`Screen`/`Plus`/`Overlay`, com `clamp_to_video=true`): `kdenlive_add_overlay`.
      - Efeitos sonoros (fade limpo + `clamp_to_video=true`): `kdenlive_add_sfx`.
-     - Transições A/B reais (dissolve/wipe/iris): `kdenlive_add_cross_transition` (atalho 1-chamada) ou `kdenlive_add_transition`.
+     - Transições A/B reais (dissolve/wipe/iris): `kdenlive_add_cross_transition`, `kdenlive_add_transition` e `kdenlive_remove_transition`.
 
 5. **Validar e exportar**:
-   - Prévia visual rápida: `kdenlive_render_preview` (frame exato), `kdenlive_render_contact_sheet` (paralelo com até 4 workers — mosaico da timeline já editada) ou `kdenlive_generate_filmstrip` (mosaico de vídeo bruto).
-   - Exportação final: `kdenlive_export_video` com `hw_accel="auto"` (Intel QSV / NVENC / AMF com fallback CPU).
+   - Checagem rápida de integridade antes do render: `kdenlive_validate_project`.
+   - Prévia visual rápida: `kdenlive_render_preview` (frame exato), `kdenlive_render_contact_sheet` (paralelo com até 4 workers) ou `kdenlive_generate_filmstrip` — passe `return_image=true` para receber a imagem PNG inline diretamente na resposta MCP!
+   - Exportação final ou parcial (`in_tc`/`out_tc`): `kdenlive_export_video` com `hw_accel="auto"` (Intel QSV / NVENC / AMF / Linux VAAPI / macOS VideoToolbox com fallback CPU).
    - Ajuste fino manual: `kdenlive_open_in_app`.
 
 ## Boas práticas

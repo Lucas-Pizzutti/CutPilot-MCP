@@ -4,31 +4,37 @@ use std::fmt;
 pub struct AppError {
     pub kind: &'static str,
     pub message: String,
+    pub hint: Option<String>,
 }
 
 impl AppError {
     pub fn invalid_arg(msg: impl Into<String>) -> Self {
-        Self { kind: "InvalidArgument", message: msg.into() }
+        Self { kind: "InvalidArgument", message: msg.into(), hint: None }
     }
 
     pub fn not_found(msg: impl Into<String>) -> Self {
-        Self { kind: "NotFound", message: msg.into() }
+        Self { kind: "NotFound", message: msg.into(), hint: None }
     }
 
     pub fn io(msg: impl Into<String>) -> Self {
-        Self { kind: "IoError", message: msg.into() }
+        Self { kind: "IoError", message: msg.into(), hint: None }
     }
 
     pub fn xml(msg: impl Into<String>) -> Self {
-        Self { kind: "XmlError", message: msg.into() }
+        Self { kind: "XmlError", message: msg.into(), hint: None }
     }
 
     pub fn process(msg: impl Into<String>) -> Self {
-        Self { kind: "ProcessError", message: msg.into() }
+        Self { kind: "ProcessError", message: msg.into(), hint: None }
     }
 
     pub fn missing_tool(msg: impl Into<String>) -> Self {
-        Self { kind: "MissingBinary", message: msg.into() }
+        Self { kind: "MissingBinary", message: msg.into(), hint: None }
+    }
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::env::find_binary;
+use crate::env::{default_timeout_s, find_binary, run_cmd_timeout};
 use crate::error::{AppError, AppResult};
 use crate::mlt::{norm_path, MltProject};
 use crate::timecode::seconds_to_tc;
@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 // ---------------------------------------------------------------------------
 // Assets directory discovery & resolution
@@ -26,24 +27,19 @@ pub fn find_assets_dir(override_dir: Option<&str>) -> Option<PathBuf> {
         }
     }
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
-            // <root>/bin/kdenlive-mcp.exe -> <root>/assets
-            if let Some(root) = bin_dir.parent() {
-                let cand = root.join("assets");
-                if cand.is_dir() {
-                    return Some(cand);
-                }
-            }
-            let cand2 = bin_dir.join("assets");
-            if cand2.is_dir() {
-                return Some(cand2);
+        for ancestor in exe.ancestors().skip(1).take(5) {
+            let cand = ancestor.join("assets");
+            if cand.is_dir() {
+                return Some(cand);
             }
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        let cand = cwd.join("assets");
-        if cand.is_dir() {
-            return Some(cand);
+        for ancestor in cwd.ancestors().take(4) {
+            let cand = ancestor.join("assets");
+            if cand.is_dir() {
+                return Some(cand);
+            }
         }
     }
     None
@@ -223,9 +219,9 @@ pub fn scale_preset_params(service: &str, raw_params: &Map<String, Value>, inten
             ("avfilter.eq", "av.contrast" | "av.saturation" | "av.gamma") => {
                 (1.0 + (num - 1.0) * k).max(0.0)
             }
-            ("volume", "level") => (1.0 + (num - 1.0) * k).max(0.0),
-            // Parameters centered at 0.0 (color offsets, sharpness, grain, dB gains, shifts)
-            ("avfilter.colorbalance", _)
+            // Parameters centered at 0.0 (color offsets, sharpness, grain, dB gains incl. MLT volume.level, shifts)
+            ("volume", "level")
+            | ("avfilter.colorbalance", _)
             | ("avfilter.eq", "av.brightness")
             | ("avfilter.unsharp", "av.la" | "av.luma_amount")
             | ("avfilter.bass", "av.g" | "av.gain")
@@ -270,13 +266,26 @@ fn classify_filter(name: &str) -> &'static str {
     }
 }
 
-pub fn list_effects(query: Option<&str>, category: &str, limit: usize) -> AppResult<Value> {
+static FILTERS_CACHE: OnceLock<Mutex<Option<Vec<String>>>> = OnceLock::new();
+
+fn query_installed_filters(refresh: bool) -> AppResult<Vec<String>> {
+    let lock = FILTERS_CACHE.get_or_init(|| Mutex::new(None));
+    if !refresh {
+        if let Ok(guard) = lock.lock() {
+            if let Some(ref cached) = *guard {
+                return Ok(cached.clone());
+            }
+        }
+    }
     let melt = find_binary("melt")
         .ok_or_else(|| AppError::missing_tool("melt não encontrado. Instale com: winget install KDE.Kdenlive"))?;
-    let out = Command::new(melt)
-        .env("LC_ALL", "C")
-        .args(["-query", "filters"])
-        .output()?;
+    let mut cmd = Command::new(melt);
+    cmd.env("LC_ALL", "C").args(["-query", "filters"]);
+    let out = run_cmd_timeout(
+        &mut cmd,
+        default_timeout_s("KDENLIVE_MCP_QUERY_TIMEOUT_S", 30),
+        "melt -query filters",
+    )?;
     let text = format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
@@ -284,11 +293,6 @@ pub fn list_effects(query: Option<&str>, category: &str, limit: usize) -> AppRes
     );
 
     let mut all_filters: Vec<String> = Vec::new();
-    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let mut has_lut3d = false;
-    let mut has_lv2 = false;
-    let mut has_movit = false;
-
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(name) = trimmed.strip_prefix("- ") {
@@ -296,13 +300,33 @@ pub fn list_effects(query: Option<&str>, category: &str, limit: usize) -> AppRes
             if name.is_empty() || name.contains(' ') || name.starts_with("Plugin") {
                 continue;
             }
-            let cat = classify_filter(name);
-            *counts.entry(cat).or_insert(0) += 1;
-            if name == "avfilter.lut3d" { has_lut3d = true; }
-            if cat == "lv2" { has_lv2 = true; }
-            if cat == "movit" { has_movit = true; }
             all_filters.push(name.to_string());
         }
+    }
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(all_filters.clone());
+    }
+    Ok(all_filters)
+}
+
+pub fn installed_filter_set() -> AppResult<std::collections::HashSet<String>> {
+    let list = query_installed_filters(false)?;
+    Ok(list.into_iter().collect())
+}
+
+pub fn list_effects(query: Option<&str>, category: &str, limit: usize, refresh: bool) -> AppResult<Value> {
+    let all_filters = query_installed_filters(refresh)?;
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut has_lut3d = false;
+    let mut has_lv2 = false;
+    let mut has_movit = false;
+
+    for name in &all_filters {
+        let cat = classify_filter(name);
+        *counts.entry(cat).or_insert(0) += 1;
+        if name == "avfilter.lut3d" { has_lut3d = true; }
+        if cat == "lv2" { has_lv2 = true; }
+        if cat == "movit" { has_movit = true; }
     }
 
     let q_lower = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
@@ -344,11 +368,15 @@ pub fn list_effects(query: Option<&str>, category: &str, limit: usize) -> AppRes
 pub fn inspect_effect(mlt_service: &str) -> AppResult<Value> {
     let melt = find_binary("melt")
         .ok_or_else(|| AppError::missing_tool("melt não encontrado. Instale com: winget install KDE.Kdenlive"))?;
-    let out = Command::new(melt)
-        .env("LC_ALL", "C")
+    let mut cmd = Command::new(melt);
+    cmd.env("LC_ALL", "C")
         .arg("-query")
-        .arg(format!("filter={mlt_service}"))
-        .output()?;
+        .arg(format!("filter={mlt_service}"));
+    let out = run_cmd_timeout(
+        &mut cmd,
+        default_timeout_s("KDENLIVE_MCP_QUERY_TIMEOUT_S", 30),
+        &format!("melt -query filter={mlt_service}"),
+    )?;
     let text = String::from_utf8_lossy(&out.stdout);
     if text.trim().is_empty() || !text.contains("identifier:") {
         return Err(AppError::not_found(format!(
@@ -418,9 +446,11 @@ fn clean_yaml_scalar(raw: &str) -> String {
     }
 }
 
-/// Escape a Windows/POSIX file path for FFmpeg `avfilter.lut3d` (`av.file` property).
+/// Normalize a Windows/POSIX file path for MLT's `avfilter.lut3d` (`av.file` property).
+/// Note: MLT passes `av.*` properties directly to `av_opt_set()` (NOT FFmpeg's CLI `-vf` parser),
+/// so backslash-escaping `:` (`C\:/...`) breaks `fopen()` on Windows and causes `lut3d` to silently fail.
 pub fn escape_ffmpeg_filter_path(path: &Path) -> String {
-    norm_path(path).replace(':', "\\:")
+    norm_path(path)
 }
 
 // ---------------------------------------------------------------------------
@@ -434,12 +464,23 @@ pub fn analyze_audio(media_path: &str, target_lufs: f64) -> AppResult<Value> {
     if !p.is_file() {
         return Err(AppError::not_found(format!("Arquivo não encontrado: {}", p.display())));
     }
-    let out = Command::new(ffmpeg)
-        .env("LC_ALL", "C")
+    let mut cmd = Command::new(ffmpeg);
+    cmd.env("LC_ALL", "C")
         .args(["-hide_banner", "-i"])
         .arg(&p)
-        .args(["-af", "volumedetect,ebur128=peak=true", "-f", "null", "-"])
-        .output()?;
+        .args(["-af", "volumedetect,ebur128=peak=true", "-f", "null", "-"]);
+    let out = run_cmd_timeout(
+        &mut cmd,
+        default_timeout_s("KDENLIVE_MCP_ANALYZE_TIMEOUT_S", 180),
+        "ffmpeg analyze_audio",
+    )?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AppError::process(format!(
+            "ffmpeg falhou ao analisar áudio (verifique se o arquivo tem faixa de áudio válida): {}",
+            stderr.trim()
+        )));
+    }
     let log = String::from_utf8_lossy(&out.stderr);
 
     let mean_db = find_last_num_after(&log, "mean_volume:");
@@ -468,7 +509,7 @@ pub fn analyze_audio(media_path: &str, target_lufs: f64) -> AppResult<Value> {
         "true_peak_dbtp": true_peak_db.map(round2),
         "recommended_gain_db": round2(rec_gain_db),
         "recommended_linear_gain": (rec_linear * 1000.0).round() / 1000.0,
-        "note": "Aplique recommended_linear_gain em kdenlive_add_filter (mlt_service='volume', params={'level': ...}) para normalizar sem clipping nem avisos do buffer sink.",
+        "note": "Aplique recommended_gain_db em kdenlive_add_filter (mlt_service='volume', params={'level': ...} em dB) ou use kdenlive_normalize_audio diretamente.",
     }))
 }
 
@@ -479,13 +520,26 @@ pub fn detect_beats(media_path: &str, sensitivity: f64, min_gap_s: f64) -> AppRe
     if !p.is_file() {
         return Err(AppError::not_found(format!("Arquivo não encontrado: {}", p.display())));
     }
+    if let Ok(info) = crate::media::probe_media(media_path) {
+        if info.get("ffprobe_available").and_then(Value::as_bool) == Some(true)
+            && info.get("has_audio").and_then(Value::as_bool) == Some(false)
+        {
+            return Err(AppError::invalid_arg(
+                "O arquivo não possui faixa de áudio para detecção de batidas.",
+            ));
+        }
+    }
     let sr: usize = 11025;
-    let out = Command::new(ffmpeg)
-        .env("LC_ALL", "C")
+    let mut cmd = Command::new(ffmpeg);
+    cmd.env("LC_ALL", "C")
         .args(["-hide_banner", "-loglevel", "error", "-i"])
         .arg(&p)
-        .args(["-vn", "-ac", "1", "-ar", &sr.to_string(), "-f", "s16le", "pipe:1"])
-        .output()?;
+        .args(["-vn", "-ac", "1", "-ar", &sr.to_string(), "-f", "s16le", "pipe:1"]);
+    let out = run_cmd_timeout(
+        &mut cmd,
+        default_timeout_s("KDENLIVE_MCP_ANALYZE_TIMEOUT_S", 180),
+        "ffmpeg detect_beats",
+    )?;
     if !out.status.success() || out.stdout.len() < 4 {
         return Err(AppError::process("Falha ao extrair áudio PCM para detecção de batidas."));
     }
@@ -576,8 +630,8 @@ pub fn render_contact_sheet(
         }
     }
 
-    let c = cols.max(1);
-    let r = rows.max(1);
+    let c = cols.clamp(1, 10);
+    let r = rows.clamp(1, 10);
     let count = (c * r) as usize;
     let tmp_dir = std::env::temp_dir().join(format!("kdenlive_sheet_{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(&tmp_dir)?;
@@ -589,23 +643,56 @@ pub fn render_contact_sheet(
         frame_list.push(frame_idx);
     }
 
-    // Render tiles in parallel chunks (up to 4 concurrent melt workers) for faster contact sheets.
+    let total_steps = (count + 1) as f64;
+    crate::emit_progress(
+        0.0,
+        Some(total_steps),
+        Some(&format!("Renderizando contact sheet {c}x{r} ({count} frames)...")),
+    );
+
+    // Render tiles in parallel chunks (up to 4 concurrent melt workers) with per-frame progress & cancellation.
+    let completed = std::sync::atomic::AtomicUsize::new(0);
     let workers = 4usize.min(count.max(1));
     let mut render_err: Option<AppError> = None;
     for chunk_start in (0..count).step_by(workers) {
+        if crate::is_cancelled() {
+            render_err = Some(AppError::process(
+                "Operação 'render_contact_sheet' cancelada pelo cliente.",
+            ));
+            break;
+        }
         let chunk_end = (chunk_start + workers).min(count);
         let results: Vec<AppResult<()>> = std::thread::scope(|s| {
             let handles: Vec<_> = (chunk_start..chunk_end)
                 .map(|i| {
                     let melt_ref = &melt;
+                    let completed_ref = &completed;
                     let frame_idx = frame_list[i];
                     let frame_png = tmp_dir.join(format!("f_{i:03}.png"));
-                    s.spawn(move || render_exact_project_frame(melt_ref, project_path, &frame_png, frame_idx))
+                    s.spawn(move || {
+                        if crate::is_cancelled() {
+                            return Err(AppError::process(
+                                "Operação 'render_contact_sheet' cancelada pelo cliente.",
+                            ));
+                        }
+                        render_exact_project_frame(melt_ref, project_path, &frame_png, frame_idx)?;
+                        let done =
+                            completed_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        crate::emit_progress(
+                            done as f64,
+                            Some(total_steps),
+                            Some(&format!("Renderizado frame {done}/{count} do contact sheet")),
+                        );
+                        Ok(())
+                    })
                 })
                 .collect();
             handles
                 .into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| Err(AppError::process("Worker thread panic no contact sheet."))))
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(AppError::process("Worker thread panic no contact sheet.")))
+                })
                 .collect()
         });
         if let Some(err) = results.into_iter().find_map(Result::err) {
@@ -617,22 +704,35 @@ pub fn render_contact_sheet(
         let _ = fs::remove_dir_all(&tmp_dir);
         return Err(e);
     }
+    if crate::is_cancelled() {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(AppError::process(
+            "Operação 'render_contact_sheet' cancelada pelo cliente.",
+        ));
+    }
 
     let pattern = tmp_dir.join("f_%03d.png");
     let vf = format!("scale={thumb_width}:-1,tile={c}x{r}");
-    let out = Command::new(ffmpeg)
-        .env("LC_ALL", "C")
+    let mut cmd = Command::new(ffmpeg);
+    cmd.env("LC_ALL", "C")
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(&pattern)
         .args(["-vf", &vf, "-frames:v", "1"])
-        .arg(&dst)
-        .output()?;
+        .arg(&dst);
+    let out = run_cmd_timeout(
+        &mut cmd,
+        default_timeout_s("KDENLIVE_MCP_FFMPEG_TIMEOUT_S", 120),
+        "ffmpeg contact_sheet tile",
+    );
     let _ = fs::remove_dir_all(&tmp_dir);
+    let out = out?;
 
     if !out.status.success() || !dst.is_file() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(AppError::process(format!("contact_sheet falhou: {}", stderr.trim())));
     }
+
+    crate::emit_progress(total_steps, Some(total_steps), Some("Contact sheet concluído"));
 
     Ok(json!({
         "status": "contact_sheet_created",
@@ -664,13 +764,17 @@ pub fn render_exact_project_frame(melt: &Path, project_path: &str, out_png: &Pat
     );
     fs::write(&wrapper_path, wrapper_xml)?;
 
-    let out = Command::new(melt)
-        .env("LC_ALL", "C")
+    let mut cmd = Command::new(melt);
+    cmd.env("LC_ALL", "C")
         .arg(&wrapper_path)
         .arg("-consumer")
         .arg(format!("avformat:{}", out_png.display()))
-        .args(["vcodec=png", "an=1", "vframes=1", "update=1"])
-        .output();
+        .args(["vcodec=png", "an=1", "vframes=1", "update=1"]);
+    let out = run_cmd_timeout(
+        &mut cmd,
+        default_timeout_s("KDENLIVE_MCP_PREVIEW_TIMEOUT_S", 120),
+        &format!("melt render frame {frame}"),
+    );
     let _ = fs::remove_file(&wrapper_path);
     let out = out?;
     if !out.status.success() || !out_png.is_file() {
@@ -706,4 +810,17 @@ fn find_last_num_after(text: &str, marker: &str) -> Option<f64> {
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_ffmpeg_filter_path_normalizes_for_mlt_av_opt_set() {
+        let p = Path::new(r"C:\LUTs\teal_and_gold.cube");
+        let normalized = escape_ffmpeg_filter_path(p);
+        assert!(normalized.contains("C:/LUTs/teal_and_gold.cube"));
+        assert!(!normalized.contains("\\:"));
+    }
 }

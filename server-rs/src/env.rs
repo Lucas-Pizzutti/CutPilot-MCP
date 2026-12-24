@@ -1,8 +1,10 @@
+use crate::error::{AppError, AppResult};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BinaryInfo {
@@ -21,6 +23,10 @@ pub struct HwEncoders {
     pub h264_amf: bool,
     pub hevc_amf: bool,
     pub av1_amf: bool,
+    pub h264_vaapi: bool,
+    pub hevc_vaapi: bool,
+    pub h264_videotoolbox: bool,
+    pub hevc_videotoolbox: bool,
 }
 
 impl HwEncoders {
@@ -35,32 +41,58 @@ impl HwEncoders {
             h264_amf: false,
             hevc_amf: false,
             av1_amf: false,
+            h264_vaapi: false,
+            hevc_vaapi: false,
+            h264_videotoolbox: false,
+            hevc_videotoolbox: false,
         }
     }
 
     pub fn recommended_h264(&self, gpu_names: &[String]) -> (&'static str, &'static str) {
+        if cfg!(target_os = "macos") && self.h264_videotoolbox {
+            return ("h264_videotoolbox", "videotoolbox");
+        }
+
         let gpu_lower = gpu_names.join(" ").to_lowercase();
+        let prefer_vt = gpu_lower.contains("apple");
         let prefer_qsv = gpu_lower.contains("intel") || gpu_lower.contains("arc");
-        let prefer_nvenc = gpu_lower.contains("nvidia") || gpu_lower.contains("geforce") || gpu_lower.contains("rtx") || gpu_lower.contains("gtx");
+        let prefer_nvenc = gpu_lower.contains("nvidia")
+            || gpu_lower.contains("geforce")
+            || gpu_lower.contains("rtx")
+            || gpu_lower.contains("gtx");
         let prefer_amf = gpu_lower.contains("amd") || gpu_lower.contains("radeon");
 
-        if prefer_qsv && self.h264_qsv {
-            return ("h264_qsv", "qsv");
+        if prefer_vt && self.h264_videotoolbox {
+            return ("h264_videotoolbox", "videotoolbox");
         }
+        // Prefer discrete GPUs (NVIDIA / AMD) over integrated Intel QSV on hybrid laptops
         if prefer_nvenc && self.h264_nvenc {
             return ("h264_nvenc", "nvenc");
         }
         if prefer_amf && self.h264_amf {
             return ("h264_amf", "amf");
         }
-        if self.h264_qsv {
+        if prefer_qsv && self.h264_qsv {
             return ("h264_qsv", "qsv");
+        }
+        if cfg!(target_os = "linux") && (prefer_amf || prefer_qsv) && self.h264_vaapi {
+            return ("h264_vaapi", "vaapi");
+        }
+
+        if self.h264_videotoolbox {
+            return ("h264_videotoolbox", "videotoolbox");
         }
         if self.h264_nvenc {
             return ("h264_nvenc", "nvenc");
         }
         if self.h264_amf {
             return ("h264_amf", "amf");
+        }
+        if self.h264_qsv {
+            return ("h264_qsv", "qsv");
+        }
+        if self.h264_vaapi {
+            return ("h264_vaapi", "vaapi");
         }
         ("libx264", "cpu")
     }
@@ -113,6 +145,9 @@ fn candidate_kdenlive_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from("/usr/bin"));
         dirs.push(PathBuf::from("/usr/local/bin"));
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        if cfg!(target_os = "macos") {
+            dirs.push(PathBuf::from("/Applications/kdenlive.app/Contents/MacOS"));
+        }
     }
     dirs
 }
@@ -153,8 +188,221 @@ fn path_to_string(p: &Option<PathBuf>) -> Option<String> {
     p.as_ref().map(|x| x.to_string_lossy().replace('\\', "/"))
 }
 
+enum CancellableOutcome {
+    Completed(std::process::Output),
+    TimedOut,
+    Cancelled,
+    IoError(std::io::Error),
+}
+
+fn run_command_cancellable_duration<F>(
+    cmd: &mut Command,
+    timeout: std::time::Duration,
+    cancel_flag: Option<&std::sync::atomic::AtomicBool>,
+    mut on_stderr_line: Option<F>,
+) -> CancellableOutcome
+where
+    F: FnMut(&str) + Send,
+{
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    if cancel_flag
+        .map(|f| f.load(Ordering::Relaxed))
+        .unwrap_or(false)
+    {
+        return CancellableOutcome::Cancelled;
+    }
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return CancellableOutcome::IoError(e),
+    };
+    let mut stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    std::thread::scope(|scope| {
+        let out_handle = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(ref mut r) = stdout_pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        });
+
+        let err_handle = scope.spawn(move || {
+            let mut all_bytes = Vec::new();
+            if let Some(r) = stderr_pipe {
+                let mut reader = std::io::BufReader::new(r);
+                let mut chunk = [0u8; 4096];
+                let mut line_buf = Vec::new();
+                loop {
+                    match reader.read(&mut chunk) {
+                        Ok(0) => {
+                            if !line_buf.is_empty() {
+                                if let Some(ref mut cb) = on_stderr_line {
+                                    let line = String::from_utf8_lossy(&line_buf);
+                                    cb(line.trim_end_matches(&['\r', '\n'][..]));
+                                }
+                                line_buf.clear();
+                            }
+                            break;
+                        }
+                        Ok(n) => {
+                            all_bytes.extend_from_slice(&chunk[..n]);
+                            if on_stderr_line.is_some() {
+                                for &b in &chunk[..n] {
+                                    if b == b'\n' || b == b'\r' {
+                                        if !line_buf.is_empty() {
+                                            if let Some(ref mut cb) = on_stderr_line {
+                                                let line = String::from_utf8_lossy(&line_buf);
+                                                cb(&line);
+                                            }
+                                            line_buf.clear();
+                                        }
+                                    } else {
+                                        line_buf.push(b);
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+            }
+            all_bytes
+        });
+
+        let start = Instant::now();
+        let wait_res = loop {
+            if cancel_flag
+                .map(|f| f.load(Ordering::Relaxed))
+                .unwrap_or(false)
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(CancellableOutcome::Cancelled);
+            }
+            match child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) => {
+                    if start.elapsed() >= timeout {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(CancellableOutcome::TimedOut);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(CancellableOutcome::IoError(e));
+                }
+            }
+        };
+
+        // Always join both reader threads after child exit/kill so threads never leak.
+        let stdout = out_handle.join().unwrap_or_default();
+        let stderr = err_handle.join().unwrap_or_default();
+
+        match wait_res {
+            Ok(status) => CancellableOutcome::Completed(std::process::Output {
+                status,
+                stdout,
+                stderr,
+            }),
+            Err(early) => early,
+        }
+    })
+}
+
+pub fn run_cmd_cancellable<F>(
+    cmd: &mut Command,
+    timeout_s: u64,
+    label: &str,
+    cancel_flag: Option<&std::sync::atomic::AtomicBool>,
+    on_stderr_line: Option<F>,
+) -> AppResult<std::process::Output>
+where
+    F: FnMut(&str) + Send,
+{
+    let limit = timeout_s.max(1);
+    match run_command_cancellable_duration(
+        cmd,
+        std::time::Duration::from_secs(limit),
+        cancel_flag,
+        on_stderr_line,
+    ) {
+        CancellableOutcome::Completed(out) => Ok(out),
+        CancellableOutcome::Cancelled => Err(AppError::process(format!(
+            "Operação '{label}' cancelada pelo cliente."
+        ))),
+        CancellableOutcome::TimedOut => Err(AppError::process(format!(
+            "Timeout após {limit}s executando {label}."
+        ))),
+        CancellableOutcome::IoError(e) => Err(AppError::from(e)),
+    }
+}
+
+pub fn run_output_with_timeout(
+    cmd: &mut Command,
+    timeout: std::time::Duration,
+) -> Option<std::process::Output> {
+    match run_command_cancellable_duration(cmd, timeout, None, None::<fn(&str)>) {
+        CancellableOutcome::Completed(out) => Some(out),
+        CancellableOutcome::TimedOut
+        | CancellableOutcome::Cancelled
+        | CancellableOutcome::IoError(_) => None,
+    }
+}
+
+pub fn run_cmd_timeout(
+    cmd: &mut Command,
+    timeout_s: u64,
+    label: &str,
+) -> AppResult<std::process::Output> {
+    let cancel_flag = crate::current_cancel_flag();
+    run_cmd_cancellable(
+        cmd,
+        timeout_s,
+        label,
+        cancel_flag.as_deref(),
+        None::<fn(&str)>,
+    )
+}
+
+pub fn default_timeout_s(env_override: &str, fallback_s: u64) -> u64 {
+    if !env_override.is_empty() {
+        if let Ok(raw) = env::var(env_override) {
+            if let Ok(val) = raw.trim().parse::<u64>() {
+                if val > 0 {
+                    return val;
+                }
+            }
+        }
+    }
+    if env_override != "KDENLIVE_MCP_TIMEOUT_S" {
+        if let Ok(raw) = env::var("KDENLIVE_MCP_TIMEOUT_S") {
+            if let Ok(val) = raw.trim().parse::<u64>() {
+                if val > 0 {
+                    return val;
+                }
+            }
+        }
+    }
+    fallback_s.max(1)
+}
+
 fn run_first_line(bin: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new(bin).args(args).output().ok()?;
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    let out = run_output_with_timeout(&mut cmd, std::time::Duration::from_secs(5))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     let line = stdout
@@ -166,35 +414,66 @@ fn run_first_line(bin: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn detect_gpus() -> Vec<String> {
-    if !cfg!(windows) {
-        return Vec::new();
-    }
-    let out = Command::new("powershell")
-        .args([
+    if cfg!(target_os = "windows") {
+        let mut cmd = Command::new("powershell");
+        cmd.args([
             "-NoProfile",
+            "-NonInteractive",
             "-Command",
             "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
-        ])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(String::from)
-            .collect(),
-        _ => Vec::new(),
+        ]);
+        return match run_output_with_timeout(&mut cmd, std::time::Duration::from_secs(5)) {
+            Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect(),
+            _ => Vec::new(),
+        };
     }
+    if cfg!(target_os = "linux") {
+        let mut cmd = Command::new("lspci");
+        return match run_output_with_timeout(&mut cmd, std::time::Duration::from_secs(3)) {
+            Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| l.contains("VGA") || l.contains("3D") || l.contains("Display"))
+                .map(|l| {
+                    let trimmed = l.trim();
+                    trimmed
+                        .split_once(": ")
+                        .map(|(_, rest)| rest.trim())
+                        .unwrap_or(trimmed)
+                        .to_string()
+                })
+                .filter(|l| !l.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
+    }
+    if cfg!(target_os = "macos") {
+        let mut cmd = Command::new("system_profiler");
+        cmd.arg("SPDisplaysDataType");
+        return match run_output_with_timeout(&mut cmd, std::time::Duration::from_secs(5)) {
+            Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("Chipset Model:"))
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
+    }
+    Vec::new()
 }
 
 fn detect_hw_encoders(ffmpeg: Option<&Path>) -> HwEncoders {
     let Some(ff) = ffmpeg else {
         return HwEncoders::none();
     };
-    let out = Command::new(ff)
-        .args(["-hide_banner", "-encoders"])
-        .output();
-    let Ok(o) = out else {
+    let mut cmd = Command::new(ff);
+    cmd.args(["-hide_banner", "-encoders"]);
+    let Some(o) = run_output_with_timeout(&mut cmd, std::time::Duration::from_secs(10)) else {
         return HwEncoders::none();
     };
     let text = format!(
@@ -213,10 +492,36 @@ fn detect_hw_encoders(ffmpeg: Option<&Path>) -> HwEncoders {
         h264_amf: has("h264_amf"),
         hevc_amf: has("hevc_amf"),
         av1_amf: has("av1_amf"),
+        h264_vaapi: has("h264_vaapi"),
+        hevc_vaapi: has("hevc_vaapi"),
+        h264_videotoolbox: has("h264_videotoolbox"),
+        hevc_videotoolbox: has("hevc_videotoolbox"),
     }
 }
 
+static ENV_CACHE: OnceLock<Mutex<Option<EnvReport>>> = OnceLock::new();
+
 pub fn detect_environment() -> EnvReport {
+    detect_environment_cached(false)
+}
+
+pub fn detect_environment_cached(refresh: bool) -> EnvReport {
+    let lock = ENV_CACHE.get_or_init(|| Mutex::new(None));
+    if !refresh {
+        if let Ok(guard) = lock.lock() {
+            if let Some(ref cached) = *guard {
+                return cached.clone();
+            }
+        }
+    }
+    let fresh = detect_environment_uncached();
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(fresh.clone());
+    }
+    fresh
+}
+
+fn detect_environment_uncached() -> EnvReport {
     let kdenlive = find_binary("kdenlive");
     let melt = find_binary("melt");
     let ffmpeg = find_binary("ffmpeg");
@@ -262,8 +567,14 @@ pub fn detect_environment() -> EnvReport {
         ready_for_rendering: melt.is_some(),
         install_hint: if all_present {
             None
-        } else {
+        } else if cfg!(target_os = "windows") {
             Some("No Windows, instale com: winget install KDE.Kdenlive (inclui melt.exe, ffmpeg.exe e ffprobe.exe na pasta bin/).".to_string())
+        } else if cfg!(target_os = "macos") {
+            Some("No macOS, instale com: brew install --cask kdenlive ffmpeg (ou instale o pacote Kdenlive que inclui melt).".to_string())
+        } else if cfg!(target_os = "linux") {
+            Some("No Linux, instale com: flatpak install flathub org.kde.kdenlive ou sudo apt install kdenlive melt ffmpeg.".to_string())
+        } else {
+            Some("Instale Kdenlive, melt, ffmpeg e ffprobe e garanta que estejam no PATH.".to_string())
         },
     }
 }
@@ -351,4 +662,139 @@ pub fn list_presets_json() -> Value {
         "project_presets": proj,
         "export_presets": exp,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recommended_h264_selects_intel_qsv() {
+        let mut hw = HwEncoders::none();
+        hw.h264_qsv = true;
+        hw.h264_nvenc = true;
+        let gpus = vec!["Intel(R) Arc(TM) A770 Graphics".to_string()];
+        assert_eq!(hw.recommended_h264(&gpus), ("h264_qsv", "qsv"));
+    }
+
+    #[test]
+    fn recommended_h264_selects_nvidia_nvenc() {
+        let mut hw = HwEncoders::none();
+        hw.h264_qsv = true;
+        hw.h264_nvenc = true;
+        let gpus = vec!["NVIDIA GeForce RTX 4070".to_string()];
+        assert_eq!(hw.recommended_h264(&gpus), ("h264_nvenc", "nvenc"));
+    }
+
+    #[test]
+    fn recommended_h264_selects_amd_amf() {
+        let mut hw = HwEncoders::none();
+        hw.h264_amf = true;
+        hw.h264_qsv = true;
+        let gpus = vec!["AMD Radeon RX 7800 XT".to_string()];
+        assert_eq!(hw.recommended_h264(&gpus), ("h264_amf", "amf"));
+    }
+
+    #[test]
+    fn recommended_h264_selects_linux_vaapi() {
+        let mut hw = HwEncoders::none();
+        hw.h264_vaapi = true;
+        let gpus = vec!["Intel Corporation AlderLake-S GT1".to_string()];
+        assert_eq!(hw.recommended_h264(&gpus), ("h264_vaapi", "vaapi"));
+    }
+
+    #[test]
+    fn recommended_h264_selects_macos_videotoolbox() {
+        let mut hw = HwEncoders::none();
+        hw.h264_videotoolbox = true;
+        hw.h264_qsv = true;
+        let gpus = vec!["Apple M3 Pro".to_string()];
+        assert_eq!(hw.recommended_h264(&gpus), ("h264_videotoolbox", "videotoolbox"));
+    }
+
+    #[test]
+    fn recommended_h264_falls_back_to_cpu() {
+        let hw = HwEncoders::none();
+        let gpus = vec!["Generic Display Adapter".to_string()];
+        assert_eq!(hw.recommended_h264(&gpus), ("libx264", "cpu"));
+    }
+
+    #[test]
+    fn recommended_h264_prefers_discrete_nvenc_over_integrated_qsv() {
+        let mut hw = HwEncoders::none();
+        hw.h264_qsv = true;
+        hw.h264_nvenc = true;
+        let gpus = vec![
+            "Intel(R) UHD Graphics".to_string(),
+            "NVIDIA GeForce RTX 4060 Laptop GPU".to_string(),
+        ];
+        assert_eq!(hw.recommended_h264(&gpus), ("h264_nvenc", "nvenc"));
+    }
+
+    #[test]
+    fn default_timeout_uses_fallback_when_unset() {
+        assert_eq!(default_timeout_s("KDENLIVE_MCP_NONEXISTENT_TEST_VAR", 180), 180);
+    }
+
+    #[test]
+    fn run_cmd_cancellable_aborts_immediately_when_flag_already_set() {
+        use std::sync::atomic::AtomicBool;
+
+        let flag = AtomicBool::new(true);
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "echo should_not_run"]);
+            c
+        } else {
+            let mut c = Command::new("echo");
+            c.arg("should_not_run");
+            c
+        };
+        let err = run_cmd_cancellable(
+            &mut cmd,
+            10,
+            "test_cancel",
+            Some(&flag),
+            None::<fn(&str)>,
+        )
+        .expect_err("pre-cancelled command must return error");
+        assert!(
+            err.message.contains("cancelada"),
+            "unexpected error message: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn run_cmd_cancellable_streams_stderr_lines_with_cr_and_lf() {
+        let mut lines: Vec<String> = Vec::new();
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("powershell");
+            c.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Error.Write(\"step1`rstep2`nstep3\")",
+            ]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", "printf 'step1\\rstep2\\nstep3' >&2"]);
+            c
+        };
+        let out = run_cmd_cancellable(
+            &mut cmd,
+            10,
+            "test_stderr_stream",
+            None,
+            Some(|line: &str| {
+                lines.push(line.to_string());
+            }),
+        )
+        .expect("stderr stream command should succeed");
+        assert!(out.status.success());
+        assert!(lines.iter().any(|l| l.contains("step1")), "missing step1 in {lines:?}");
+        assert!(lines.iter().any(|l| l.contains("step2")), "missing step2 in {lines:?}");
+        assert!(lines.iter().any(|l| l.contains("step3")), "missing step3 in {lines:?}");
+    }
 }

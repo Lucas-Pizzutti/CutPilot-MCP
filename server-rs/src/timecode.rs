@@ -20,6 +20,69 @@ pub fn seconds_to_frames(seconds: f64, fps: f64) -> u64 {
     (clamped * f).round() as u64
 }
 
+/// Convert integer frame count to seconds at `fps`.
+pub fn frames_to_seconds(frames: u64, fps: f64) -> f64 {
+    let f = if fps.is_finite() && fps > 0.0 { fps } else { 30.0 };
+    frames as f64 / f
+}
+
+/// True when `raw` is a non-empty MLT integer frame string (e.g. `"0"`, `"299"`).
+pub fn is_int_frame_str(raw: &str) -> bool {
+    let s = raw.trim();
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Parse an MLT XML `in`/`out`/`length` attribute directly into integer frames without float drift
+/// when the attribute is already stored as integer frames.
+pub fn parse_xml_frame(raw: &str, fps: f64) -> u64 {
+    let s = raw.trim();
+    if is_int_frame_str(s) {
+        if let Ok(frames) = s.parse::<u64>() {
+            return frames;
+        }
+    }
+    seconds_to_frames(parse_time_str(s, fps), fps)
+}
+
+/// Parse an MLT XML `out` attribute into an **exclusive** end frame count (`out_inclusive + 1` when
+/// stored as integer frames, or `round(seconds * fps)` when stored as timecode).
+#[allow(dead_code)]
+pub fn parse_xml_out_exclusive_frames(raw: &str, fps: f64) -> u64 {
+    let s = raw.trim();
+    if is_int_frame_str(s) {
+        if let Ok(frames) = s.parse::<u64>() {
+            return frames.saturating_add(1);
+        }
+    }
+    seconds_to_frames(parse_time_str(s, fps), fps)
+}
+
+/// Parse an MLT XML `out` attribute into an **exclusive** end timestamp in seconds.
+pub fn parse_xml_out_exclusive_s(raw: &str, fps: f64) -> f64 {
+    let s = raw.trim();
+    if is_int_frame_str(s) {
+        if let Ok(frames) = s.parse::<u64>() {
+            return frames_to_seconds(frames.saturating_add(1), fps);
+        }
+    }
+    parse_time_str(s, fps)
+}
+
+/// Convert a linear amplitude gain (`0.0` = silence, `1.0` = 0 dB unity, `0.5` = -6.02 dB, `2.0` = +6.02 dB)
+/// into decibels (`dB`) as expected by MLT's `volume` filter `level` property.
+pub fn linear_to_db(gain: f64) -> f64 {
+    if !gain.is_finite() || gain <= 0.000316227766 {
+        -70.0
+    } else {
+        (20.0 * gain.log10()).clamp(-70.0, 24.0)
+    }
+}
+
+/// Convert an exclusive end time (in seconds) into an inclusive MLT `out` frame (`>= in_frame`).
+pub fn exclusive_end_to_inclusive_out(in_frame: u64, end_s: f64, fps: f64) -> u64 {
+    seconds_to_frames(end_s, fps).saturating_sub(1).max(in_frame)
+}
+
 /// Parse a JSON timecode value (`number`, `"120f"`, `"MM:SS.mmm"`, `"HH:MM:SS.mmm"`, `"HH:MM:SS,mmm"`, or `"12.5"`) into seconds.
 pub fn parse_time_value(value: Option<&Value>, fps: f64) -> f64 {
     let Some(v) = value else { return 0.0; };
@@ -82,5 +145,28 @@ mod tests {
         assert!((parse_time_str("01:05,5", 30.0) - 65.5).abs() < 1e-6);
         assert!((parse_time_str("90f", 30.0) - 3.0).abs() < 1e-6);
         assert_eq!(seconds_to_frames(2.5, 30.0), 75);
+    }
+
+    #[test]
+    fn inclusive_and_exclusive_frame_helpers() {
+        assert!(is_int_frame_str("0"));
+        assert!(is_int_frame_str("299"));
+        assert!(!is_int_frame_str("00:00:10.000"));
+        assert_eq!(parse_xml_frame("299", 30.0), 299);
+        assert_eq!(parse_xml_out_exclusive_frames("299", 30.0), 300);
+        assert!((parse_xml_out_exclusive_s("299", 30.0) - 10.0).abs() < 1e-6);
+        assert_eq!(exclusive_end_to_inclusive_out(0, 10.0, 30.0), 299);
+        assert_eq!(exclusive_end_to_inclusive_out(60, 10.0, 30.0), 299);
+        assert!((frames_to_seconds(300, 30.0) - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn linear_to_db_matches_mlt_volume_scale() {
+        assert!((linear_to_db(1.0) - 0.0).abs() < 1e-6);
+        assert!((linear_to_db(0.5) - (-6.0205999)).abs() < 1e-3);
+        assert!((linear_to_db(0.25) - (-12.0411998)).abs() < 1e-3);
+        assert!((linear_to_db(2.0) - 6.0205999).abs() < 1e-3);
+        assert_eq!(linear_to_db(0.0), -70.0);
+        assert_eq!(linear_to_db(-1.0), -70.0);
     }
 }

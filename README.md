@@ -1,10 +1,10 @@
-# Kdenlive Plugin — Motor Nativo em Rust (`kdenlive-mcp.exe` v0.4.0)
+# Kdenlive Plugin — Motor Nativo em Rust (`kdenlive-mcp.exe` v0.7.2)
 
 Plugin global para o Antigravity criar, editar, analisar, pré-visualizar e exportar projetos **Kdenlive** (`.kdenlive` / MLT XML) usando um **binário nativo em Rust** (zero dependência de Python em tempo de execução).
 
 ## Requisitos
 
-- **Binário MCP:** compilado em `bin/kdenlive-mcp.exe` (Windows x86_64 MSVC).
+- **Binário MCP:** compilado em `bin/kdenlive-mcp.exe` (Windows x86_64 nativo, zero dependência de Python/Rust em runtime).
 - **Kdenlive** (inclui `melt.exe`, `ffmpeg.exe` e `ffprobe.exe` na pasta `bin/`):
   ```powershell
   winget install KDE.Kdenlive
@@ -13,7 +13,7 @@ Plugin global para o Antigravity criar, editar, analisar, pré-visualizar e expo
 ## Estrutura
 
 - `bin/kdenlive-mcp.exe`: executável release em Rust (`opt-level = 3`, `lto = "thin"`, `strip = true`).
-- `server-rs/`: código-fonte completo (`main.rs`, `effects.rs`, `env.rs`, `timecode.rs`, `mlt.rs`, `media.rs`, `tools.rs`, `error.rs`).
+- `server-rs/`: código-fonte completo (`main.rs`, `effects.rs`, `env.rs`, `timecode.rs`, `mlt.rs`, `phase2.rs`, `phase3_features.rs`, `media.rs`, `tools.rs`, `error.rs`) + testes E2E (`tests/e2e_mcp.rs`).
 - `assets/`: biblioteca local reutilizável de efeitos (sem bordas pretas):
   - `presets.json`: 16 presets curados de cor, VFX e áudio.
   - `luts/`: 6 LUTs 3D `.cube` (33×33×33).
@@ -23,15 +23,70 @@ Plugin global para o Antigravity criar, editar, analisar, pré-visualizar e expo
 - `mcp_config.json`: aponta diretamente para `bin/kdenlive-mcp.exe`.
 - `skills/kdenlive/SKILL.md`: fluxo de trabalho recomendado (inclui perguntas objetivas quando `/kdenlive` for chamado com pouco contexto).
 
-## 46 ferramentas disponíveis
+## 64 ferramentas disponíveis
 
 - **Ambiente e presets:** `kdenlive_check_environment`, `kdenlive_list_presets`
-- **Projeto e estrutura:** `kdenlive_create_project` (suporta `match_media`), `kdenlive_auto_project_from_media`, `kdenlive_inspect_project` (inclui `filter_details`), `kdenlive_add_track`, `kdenlive_add_marker`
-- **Mídia e análise:** `kdenlive_probe_media`, `kdenlive_probe_batch`, `kdenlive_import_media`, `kdenlive_detect_silence`, `kdenlive_detect_scenes`, `kdenlive_analyze_audio` (LUFS EBU R128 + ganho seguro), `kdenlive_normalize_audio` (1-chamada!), `kdenlive_detect_beats` (RMS 50 ms), `kdenlive_generate_proxy`
-- **Edição de timeline:** `kdenlive_add_clip`, `kdenlive_trim_clip`, `kdenlive_split_clip`, `kdenlive_move_clip`, `kdenlive_remove_clip`, `kdenlive_add_gap`, `kdenlive_auto_cut_silence`
-- **Biblioteca de efeitos e assets:** `kdenlive_list_effects`, `kdenlive_inspect_effect`, `kdenlive_list_assets`, `kdenlive_apply_effect_preset`, `kdenlive_apply_lut`, `kdenlive_add_overlay` (`clamp_to_video=true`), `kdenlive_add_sfx` (`clamp_to_video=true`)
-- **Texto, movimento, efeitos e ritmo:** `kdenlive_add_title`, `kdenlive_import_subtitles`, `kdenlive_add_filter`, `kdenlive_remove_filter`, `kdenlive_add_keyframes`, `kdenlive_apply_ken_burns`, `kdenlive_add_speed`, `kdenlive_add_transition` (suporta `luma_name`), `kdenlive_add_cross_transition` (A/B dissolve/wipe/iris em 1 chamada!)
-- **Operações rápidas FFmpeg e saída:** `kdenlive_lossless_cut`, `kdenlive_extract_audio`, `kdenlive_render_preview` (frame exato), `kdenlive_render_contact_sheet` (paralelo até 4 workers), `kdenlive_generate_filmstrip`, `kdenlive_export_video` (Intel QSV / NVENC / AMF com fallback CPU), `kdenlive_open_in_app`
+- **Projeto, validação, histórico e batch:** `kdenlive_create_project` (suporta `match_media`), `kdenlive_auto_project_from_media`, `kdenlive_inspect_project` (suporta `summary_only`, `track`, `include_entries`), `kdenlive_validate_project`, `kdenlive_batch_edit` (transação atômica com rollback), `kdenlive_undo`, `kdenlive_list_snapshots`, `kdenlive_add_track`, `kdenlive_remove_track`, `kdenlive_set_track_state`, `kdenlive_add_marker`, `kdenlive_remove_marker`, `kdenlive_export_chapters`
+- **Mídia, proxies e análise:** `kdenlive_probe_media` (inclui rotação/dimensões efetivas), `kdenlive_probe_batch`, `kdenlive_import_media`, `kdenlive_detect_silence`, `kdenlive_detect_scenes`, `kdenlive_analyze_audio`, `kdenlive_normalize_audio`, `kdenlive_detect_beats`, `kdenlive_generate_proxy`, `kdenlive_swap_proxy`, `kdenlive_stabilize_video`
+- **Edição de timeline (com `linked_tracks`/`auto_link` A/V):** `kdenlive_add_clip`, `kdenlive_trim_clip`, `kdenlive_split_clip`, `kdenlive_move_clip`, `kdenlive_remove_clip`, `kdenlive_add_gap`, `kdenlive_auto_cut_silence`
+- **Biblioteca de efeitos e assets:** `kdenlive_list_effects`, `kdenlive_inspect_effect`, `kdenlive_list_assets`, `kdenlive_apply_effect_preset`, `kdenlive_apply_lut`, `kdenlive_add_overlay`, `kdenlive_add_sfx`
+- **Texto, legendas, VFX, movimento, áudio e transições:** `kdenlive_add_title`, `kdenlive_update_title`, `kdenlive_import_subtitles`, `kdenlive_add_styled_subtitles` (ASS Reels/Shorts/Cinema/Karaoke), `kdenlive_add_chroma_key` (chroma key + despill), `kdenlive_add_filter`, `kdenlive_update_filter`, `kdenlive_remove_filter`, `kdenlive_add_keyframes`, `kdenlive_apply_ken_burns`, `kdenlive_add_fade`, `kdenlive_transform_clip` (PiP/split-screen), `kdenlive_duck_audio` (ducking automático), `kdenlive_add_speed`, `kdenlive_add_transition` (aceita índice ou nome de faixa), `kdenlive_remove_transition`, `kdenlive_add_cross_transition` (incl. ping-pong `V2 -> V1`)
+- **Operações rápidas FFmpeg e saída:** `kdenlive_lossless_cut`, `kdenlive_extract_audio`, `kdenlive_render_preview`, `kdenlive_render_contact_sheet`, `kdenlive_generate_filmstrip`, `kdenlive_export_video` (GPU QSV/NVENC/AMF/VAAPI/VideoToolbox + exportação parcial `in_tc`/`out_tc`), `kdenlive_open_in_app`
+
+## Novidades na v0.7.2 (Zero frames quadriculados no fim do vídeo)
+
+- **Clamping exato de exportação no `melt` (`export_video`):** ao exportar o projeto completo, o `melt` agora recebe `in=0 out=<ultimo_frame_de_video>`, impedindo que faixas de áudio 1+ frame maiores que o vídeo gerem frames finais quadriculados (checkerboard transparente do MLT).
+- **Duração real do stream de vídeo (`probe_media` + `import_media` / `auto_project_from_media`):** usa `min(duration_seconds, video_duration_seconds)` quando o container AAC é mais longo que o stream de vídeo, evitando ultrapassar o EOF real do vídeo.
+
+## Novidades na v0.7.1 (Hotfix `timewarp`)
+
+- **Correção real de `kdenlive_add_speed` (`timewarp` no `melt 7.43.0`):** o producer `timewarp` do MLT exige `resource="<speed>:<caminho>"` (sem repetir o prefixo `timewarp:`), corrigindo o quadro `INVALID` em clipes acelerados ou em câmera lenta. `resolve_resource_path`, `find_producer_by_resource` e `kdenlive_swap_proxy` agora reconhecem ambos os formatos (`"<speed>:<caminho>"` e legado `"timewarp:<speed>:<caminho>"`), travado por teste E2E real comparando o frame `0.5x @ t=2.0s` contra `1.0x @ t=1.0s`.
+
+## Novidades na v0.7.0 (Undo, VFX/Legendas ASS, Estabilização, Cancelamento & MCP Completo)
+
+- **Undo & histórico automático de snapshots:** `MltProject::save()` grava snapshots incrementais em `.<projeto>.kdenlive.history/` (rotação automática de até 20 versões); `kdenlive_undo` e `kdenlive_list_snapshots` permitem voltar 1 ou N passos (com backup `.redo/`).
+- **7 novas ferramentas de produção:**
+  - `kdenlive_add_styled_subtitles`: converte `.srt` em `.ass` v4+ estilizado (`reels_bold`, `cinema_clean`, `box_caption`, `karaoke_highlight` com `\kf`) e aplica `avfilter.ass`.
+  - `kdenlive_add_chroma_key`: aplica `avfilter.chromakey` + `avfilter.despill` opcional (verde/azul).
+  - `kdenlive_stabilize_video`: estabilização FFmpeg 2-pass (`vidstabdetect` → `vidstabtransform` + `unsharp`) com fallback GPU→CPU e progresso real.
+  - `kdenlive_swap_proxy`: alterna producers entre proxy leve e original 4K em 1 clique (`to_proxy` / `to_original` individual ou `all=true`), preservando `timewarp:`.
+  - `kdenlive_export_chapters`: exporta marcadores da timeline nos formatos `youtube`, `ffmetadata` ou `json`.
+  - `kdenlive_undo` & `kdenlive_list_snapshots`.
+- **Runtime MCP assíncrono, cancelamento real e progresso por frame:** loop stdin não-bloqueante + worker dedicado FIFO permite responder `ping`, `tools/list`, `resources/*`, `prompts/*` e `notifications/cancelled` instantaneamente, matando `melt`/`ffmpeg` imediatamente ao cancelar; progresso em tempo real no `export_video` (`percentage:`/`Current Frame:`), `generate_proxy`/`stabilize_video` (`time=`) e `render_contact_sheet`.
+- **MCP Resources & Prompts nativos:** `resources/list` + `resources/read` (`kdenlive://presets`, `kdenlive://assets`) e `prompts/list` + `prompts/get` (`edit-reels`, `clean-podcast`, `cinematic-grade`).
+- **Inspeção compacta & schemas JSON estritos:** `kdenlive_inspect_project` suporta `summary_only=true`, `track="V1"` e `include_entries=false`; zero propriedades vazias `{}` nos 64 schemas (`oneOf` + `enum`); `a_track`/`b_track` aceitam nomes de faixa (`"V1"`/`"V2"`); `kdenlive_add_cross_transition` suporta ping-pong `V2 -> V1`; resolução de caminhos relativos (`<mlt root>`) e detecção case-insensitive no Windows; `kdenlive_remove_track` re-ancora `auto_blend`/`auto_mix` automaticamente; CI cross-platform em `.github/workflows/ci.yml`.
+
+## Novidades na v0.6.1 (Hardening pós-auditoria & QA)
+
+- **Escala dB exata no filtro MLT `volume` (`level`):** corrigida a conversão linear → dB (`linear_to_db`, `-70 dB` silêncio / `0 dB` unidade) em `kdenlive_add_fade`, `kdenlive_duck_audio`, `kdenlive_normalize_audio`, `kdenlive_add_sfx`, `kdenlive_add_cross_transition` e `scale_preset_params` (validado empiricamente no `melt 7.43.0`: delta exato de `-12.0 dB` para `volume=0.25`).
+- **Correção real de `avfilter.lut3d` (`av.file`) no Windows:** teste real no `melt 7.43.0` provou que o escape `C\:/...` falhava silenciosamente em `av_opt_set`/`fopen`; agora `av.file` usa caminho normalizado limpo (`C:/...`), aplicando os LUTs `.cube` de fato (com teste E2E real verificando alteração dos pixels renderizados).
+- **Validação de vídeos sem faixa de áudio:** `detect_silence`, `extract_audio` e `detect_beats` detectam `has_audio=false` e retornam erro claro em vez de segmentos falsos.
+- **Multi-transições & Multi-tractor GUI:** `scope_auto_blend_around` agora recorta também segmentos já divididos (`2ª+` transição) e transições GUI (`a_track="0"`); `add_track` detecta áudio mesmo quando `A1` está mutada; títulos são registrados no `main_bin`; `CDATA` escapa `]]>` com segurança.
+- **GPU híbrida & VAAPI Linux:** prioridade de dGPU (NVENC/AMF) sobre Intel iGPU QSV; flags corretos de VAAPI (`-vaapi_device` + `format=nv12,hwupload`); proteção contra sobrescrita `media_path == output_path`; checagem de `status.success()` em `detect_silence`/`detect_scenes`/`analyze_audio`; cache de `detect_silence` por arquivo no `duck_audio`; cap de grid (`<= 10×10`) em filmstrip/contact sheet; `auto_link` compatível com chains da GUI por `resource`.
+
+## Novidades na v0.6.0 (Fase 3 — Kdenlive GUI & MCP Avançado)
+
+- **Compatibilidade multi-tractor Kdenlive GUI (23.08+ / 24.x / 26.x):** resolução de faixas, `track_tractor_index`, `inspect_json`, `set_track_state`, `remove_track`, `validate` e `auto_link` funcionam tanto em projetos planos do MCP quanto em projetos salvos pela GUI do Kdenlive (com `black_track` e sub-tractors `tractor0..N` + `playlistA`/`playlistB`).
+- **Títulos nativos `kdenlivetitle`:** `kdenlive_add_title` / `kdenlive_import_subtitles` aceitam `title_engine="kdenlivetitle"` (editável no editor nativo do Kdenlive com `CDATA`), e `kdenlive_update_title` edita tanto `qtext` quanto `kdenlivetitle`.
+- **Protocolo MCP moderno (`2025-06-18`):** `annotations` em todas as 57 tools (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `notifications/progress` em tempo real durante exports/proxies/contact sheets, `logging/setLevel`, e `return_image=true` retornando imagem base64 inline (`type="image"`).
+- **Timeouts e portabilidade Linux/macOS:** proteção de timeout configurável (`KDENLIVE_MCP_TIMEOUT_S`) em todas as chamadas `melt`/`ffmpeg`/`ffprobe`, detecção de GPU em Linux (`lspci`) e macOS (`system_profiler`), e suporte a `h264_vaapi`/`hevc_vaapi` e `h264_videotoolbox`/`hevc_videotoolbox`.
+
+## Novidades na v0.5.0 (Fase 2 — Produtividade & Edição Completa)
+
+- **`kdenlive_batch_edit`**: executa múltiplas edições em memória com **1 leitura, 1 escrita atômica e rollback total** se qualquer passo falhar.
+- **Sincronia A/V (`linked_tracks` / `auto_link`)**: `trim_clip`, `split_clip`, `move_clip` e `remove_clip` propagam cortes automaticamente entre vídeo e áudio pareados.
+- **Simetria CRUD completa**: `kdenlive_remove_transition`, `kdenlive_update_filter`, `kdenlive_remove_marker`, `kdenlive_remove_track` (reindexa `a_track`/`b_track`), `kdenlive_set_track_state` (renomear/mutar/ocultar/bloquear) e `kdenlive_update_title`.
+- **Atalhos de alto valor**: `kdenlive_add_fade` (vídeo/áudio), `kdenlive_transform_clip` (PiP, split-screen `left_half`/`right_half`, rotação e animação), `kdenlive_duck_audio` (ducking automático na música), `kdenlive_validate_project` e **exportação parcial (`in_tc`/`out_tc`)** em `kdenlive_export_video`.
+
+## Novidades na v0.4.1 (Fase 1 — Confiabilidade & Precisão MLT)
+
+- **Precisão exata de frames (zero off-by-one):** `add_clip`, `trim_clip`, `split_clip`, `remove_clip` (`ripple=false`) e `apply_ken_burns` usam semântica inclusiva/exclusiva exata de frames inteiros.
+- **Rotação de vídeo vertical & VFR:** `probe_media` extrai `rotation` / `effective_width` / `effective_height` e `auto_project_from_media` prioriza `avg_frame_rate` válido (evitando `90000/1` em vídeos VFR).
+- **`kdenlive_add_keyframes` relativo ao clipe:** soma automaticamente o frame `in` do clipe e mantém o último keyframe ativo até o fim (com `clip_to_keyframes=false` por padrão).
+- **`kdenlive_add_cross_transition` corrigido:** ajusta o `auto_blend` (`qtblend`) fora da janela da transição `luma`, valida sobreposições na faixa destino e opcionalmente inclui áudio com fade-in.
+- **`kdenlive_import_subtitles` sem drift** em legendas sobrepostas e **`kdenlive_auto_cut_silence`** com `replace_track=true` + fechamento de silêncio no EOF.
+- **Escrita atômica do `.kdenlive` + preservação de `CDATA`** (`kdenlivetitle`), cache em memória de ambiente/filtros com timeout de proteção e `movflags=+faststart` restrito a MP4/MOV.
+- **Automação de build & sync:** script `scripts/build-and-sync.ps1` para testar, compilar `bin/kdenlive-mcp.exe` e sincronizar o plugin instalado preservando `mcp_config.json`.
 
 ## Novidades na v0.4.0 (baseadas no benchmark 60 fps)
 

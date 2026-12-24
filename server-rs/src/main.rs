@@ -5,24 +5,604 @@ mod env;
 mod error;
 mod media;
 mod mlt;
+mod phase2;
+mod phase3_features;
 mod timecode;
 mod tools;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs;
 use std::io::{self, BufRead, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 const SERVER_NAME: &str = "kdenlive";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+const MAX_INLINE_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+
+static STDOUT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static ACTIVE_CANCELS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+static ACTIVE_TOOL_CTX: OnceLock<Mutex<RequestContext>> = OnceLock::new();
+
+#[derive(Clone, Default)]
+struct RequestContext {
+    progress_token: Option<Value>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+}
+
+thread_local! {
+    static REQUEST_CTX: RefCell<RequestContext> = RefCell::new(RequestContext::default());
+}
+
+fn write_json_line(msg: &Value) {
+    let lock = STDOUT_LOCK.get_or_init(|| Mutex::new(()));
+    if let Ok(_guard) = lock.lock() {
+        if let Ok(serialized) = serde_json::to_string(msg) {
+            let stdout = io::stdout();
+            let mut handle = stdout.lock();
+            let _ = writeln!(handle, "{serialized}");
+            let _ = handle.flush();
+        }
+    }
+}
+
+fn id_key(id: &Value) -> String {
+    match id {
+        Value::String(s) => format!("s:{s}"),
+        Value::Number(n) => format!("n:{n}"),
+        other => format!("v:{other}"),
+    }
+}
+
+fn register_cancel(id: &Value) -> (String, Arc<AtomicBool>) {
+    let key = id_key(id);
+    let flag = Arc::new(AtomicBool::new(false));
+    let map = ACTIVE_CANCELS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(key.clone(), Arc::clone(&flag));
+    }
+    (key, flag)
+}
+
+fn unregister_cancel(key: &str) {
+    let map = ACTIVE_CANCELS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        guard.remove(key);
+    }
+}
+
+fn cancel_request_by_id(request_id: &Value) -> bool {
+    let key = id_key(request_id);
+    let map = ACTIVE_CANCELS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock() {
+        if let Some(flag) = guard.get(&key) {
+            flag.store(true, Ordering::Relaxed);
+            return true;
+        }
+    }
+    false
+}
+
+struct RequestContextGuard {
+    prev_tls: RequestContext,
+}
+
+impl RequestContextGuard {
+    fn activate(progress_token: Option<Value>, cancel_flag: Option<Arc<AtomicBool>>) -> Self {
+        let next = RequestContext {
+            progress_token,
+            cancel_flag,
+        };
+        let prev_tls = REQUEST_CTX.with(|cell| cell.replace(next.clone()));
+        let global = ACTIVE_TOOL_CTX.get_or_init(|| Mutex::new(RequestContext::default()));
+        if let Ok(mut guard) = global.lock() {
+            *guard = next;
+        }
+        Self { prev_tls }
+    }
+}
+
+impl Drop for RequestContextGuard {
+    fn drop(&mut self) {
+        let prev = std::mem::take(&mut self.prev_tls);
+        REQUEST_CTX.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+        let global = ACTIVE_TOOL_CTX.get_or_init(|| Mutex::new(RequestContext::default()));
+        if let Ok(mut guard) = global.lock() {
+            *guard = RequestContext::default();
+        }
+    }
+}
+
+/// Returns the active request's cancellation flag (checking thread-local context first,
+/// then falling back to the active tool context so scoped worker threads inherit cancellation).
+pub fn current_cancel_flag() -> Option<Arc<AtomicBool>> {
+    let tls_flag = REQUEST_CTX.with(|cell| cell.borrow().cancel_flag.clone());
+    if tls_flag.is_some() {
+        return tls_flag;
+    }
+    ACTIVE_TOOL_CTX
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.cancel_flag.clone())
+}
+
+/// Returns true if the currently executing MCP request was cancelled by the client.
+pub fn is_cancelled() -> bool {
+    current_cancel_flag()
+        .map(|f| f.load(Ordering::Relaxed))
+        .unwrap_or(false)
+}
+
+/// Emits an MCP `notifications/progress` message to stdout if the active `tools/call`
+/// request provided a `_meta.progressToken`.
+pub fn emit_progress(progress: f64, total: Option<f64>, message: Option<&str>) {
+    let token = REQUEST_CTX
+        .with(|cell| cell.borrow().progress_token.clone())
+        .or_else(|| {
+            ACTIVE_TOOL_CTX
+                .get()
+                .and_then(|m| m.lock().ok())
+                .and_then(|g| g.progress_token.clone())
+        });
+    let Some(token) = token else {
+        return;
+    };
+
+    let mut params = Map::new();
+    params.insert("progressToken".to_string(), token);
+    params.insert("progress".to_string(), json!(progress));
+    if let Some(t) = total {
+        params.insert("total".to_string(), json!(t));
+    }
+    if let Some(m) = message {
+        params.insert("message".to_string(), json!(m));
+    }
+    let notif = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": Value::Object(params),
+    });
+    write_json_line(&notif);
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn detect_image_mime(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => "image/png",
+    }
+}
+
+fn tool_annotations_for(name: &str) -> Value {
+    let read_only = matches!(
+        name,
+        "kdenlive_check_environment"
+            | "kdenlive_list_presets"
+            | "kdenlive_inspect_project"
+            | "kdenlive_validate_project"
+            | "kdenlive_probe_media"
+            | "kdenlive_probe_batch"
+            | "kdenlive_detect_silence"
+            | "kdenlive_detect_scenes"
+            | "kdenlive_list_effects"
+            | "kdenlive_inspect_effect"
+            | "kdenlive_list_assets"
+            | "kdenlive_analyze_audio"
+            | "kdenlive_detect_beats"
+            | "kdenlive_list_snapshots"
+    );
+    let destructive = matches!(
+        name,
+        "kdenlive_remove_clip"
+            | "kdenlive_remove_filter"
+            | "kdenlive_remove_transition"
+            | "kdenlive_remove_marker"
+            | "kdenlive_remove_track"
+            | "kdenlive_auto_cut_silence"
+            | "kdenlive_batch_edit"
+            | "kdenlive_undo"
+            | "kdenlive_swap_proxy"
+            | "kdenlive_export_video"
+            | "kdenlive_lossless_cut"
+            | "kdenlive_extract_audio"
+            | "kdenlive_generate_proxy"
+            | "kdenlive_stabilize_video"
+            | "kdenlive_render_preview"
+            | "kdenlive_render_contact_sheet"
+            | "kdenlive_generate_filmstrip"
+    );
+    let idempotent = read_only
+        || matches!(
+            name,
+            "kdenlive_set_track_state"
+                | "kdenlive_update_title"
+                | "kdenlive_update_filter"
+                | "kdenlive_import_media"
+                | "kdenlive_export_chapters"
+        );
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": false
+    })
+}
+
+fn list_annotated_tools() -> Value {
+    let mut list = tools::list_tools();
+    if let Some(arr) = list.as_array_mut() {
+        for item in arr.iter_mut() {
+            if let Some(obj) = item.as_object_mut() {
+                let name = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                obj.insert("annotations".to_string(), tool_annotations_for(&name));
+            }
+        }
+    }
+    list
+}
+
+fn mcp_resources_list() -> Value {
+    json!([
+        {
+            "uri": "kdenlive://presets",
+            "name": "Kdenlive Project & Export Presets",
+            "mimeType": "application/json",
+            "description": "Presets prontos de projeto (1080p, 4K, Reels, Cinema) e exportação."
+        },
+        {
+            "uri": "kdenlive://assets",
+            "name": "Kdenlive Local Assets Library",
+            "mimeType": "application/json",
+            "description": "Catálogo local de presets de efeitos, LUTs .cube, overlays, máscaras luma e SFX."
+        }
+    ])
+}
+
+fn handle_resources_read(id: &Value, params: &Value) -> Value {
+    let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+    match uri {
+        "kdenlive://presets" => {
+            let val = env::list_presets_json();
+            let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "contents": [{
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": text
+                    }]
+                }
+            })
+        }
+        "kdenlive://assets" => match effects::list_assets(None) {
+            Ok(val) => {
+                let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    }
+                })
+            }
+            Err(err) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32603,
+                    "message": err.message
+                }
+            }),
+        },
+        _ => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": -32602,
+                "message": format!("Resource URI desconhecida: {uri}")
+            }
+        }),
+    }
+}
+
+fn mcp_prompts_list() -> Value {
+    json!([
+        {
+            "name": "edit-reels",
+            "description": "Edição dinâmica vertical 9:16 com cortes de silêncio, legendas estilizadas ASS, zoom/ritmo e áudio normalizado.",
+            "arguments": [
+                {
+                    "name": "media_path",
+                    "description": "Caminho do vídeo de entrada (opcional)",
+                    "required": false
+                },
+                {
+                    "name": "style",
+                    "description": "Estilo visual/ritmo desejado (ex.: dinâmico, clean, impactante)",
+                    "required": false
+                }
+            ]
+        },
+        {
+            "name": "clean-podcast",
+            "description": "Limpeza de silêncios, normalização EBU R128, preset clean_voice_podcast, ducking de trilha e exportação de capítulos YouTube.",
+            "arguments": [
+                {
+                    "name": "media_path",
+                    "description": "Caminho do vídeo/áudio do podcast (opcional)",
+                    "required": false
+                },
+                {
+                    "name": "style",
+                    "description": "Tom/ritmo desejado (ex.: natural, ágil, broadcast)",
+                    "required": false
+                }
+            ]
+        },
+        {
+            "name": "cinematic-grade",
+            "description": "Preservação de resolução/FPS originais, aplicação de LUT .cube ou preset cinematográfico, fades suaves, preview inline e exportação GPU.",
+            "arguments": [
+                {
+                    "name": "media_path",
+                    "description": "Caminho do vídeo original (opcional)",
+                    "required": false
+                },
+                {
+                    "name": "style",
+                    "description": "Look cinematográfico desejado (ex.: teal_and_gold, warm_cinema, filmic)",
+                    "required": false
+                }
+            ]
+        }
+    ])
+}
+
+fn handle_prompts_get(id: &Value, params: &Value) -> Value {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let args = params.get("arguments");
+    let media_path = args
+        .and_then(|a| a.get("media_path"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    let style = args
+        .and_then(|a| a.get("style"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+
+    let media_clause = media_path
+        .map(|p| format!(" para a mídia `{p}`"))
+        .unwrap_or_default();
+    let style_clause = style
+        .map(|s| format!(" com estilo `{s}`"))
+        .unwrap_or_default();
+
+    let (description, prompt_text) = match name {
+        "edit-reels" => (
+            "Edição dinâmica vertical 9:16 para Reels/Shorts/TikTok",
+            format!(
+                "Monte uma edição dinâmica vertical 9:16{media_clause}{style_clause} usando o Kdenlive MCP:\n\
+                 1. Faça `kdenlive_probe_media` para checar dimensões, rotação e FPS; crie projeto vertical 9:16 (ou preserve 9:16 original sem barras pretas).\n\
+                 2. Remova pausas mortas com `kdenlive_auto_cut_silence` (mantendo padding natural).\n\
+                 3. Normalize a voz (`kdenlive_normalize_audio`, alvo -14 LUFS) e adicione ritmo com leves push-ins (`kdenlive_transform_clip` / `kdenlive_apply_ken_burns`).\n\
+                 4. Importe legendas estilizadas em ASS (com borda/sombra legíveis em vertical) via `kdenlive_import_subtitles`.\n\
+                 5. Valide visualmente com `kdenlive_render_contact_sheet` (`return_image: true`) antes de exportar com `kdenlive_export_video` (`preset: \"reels_vertical\"`)."
+            ),
+        ),
+        "clean-podcast" => (
+            "Limpeza, tratamento de voz, ducking e capítulos para podcast",
+            format!(
+                "Trate e edite o episódio de podcast{media_clause}{style_clause} usando o Kdenlive MCP:\n\
+                 1. Crie o projeto preservando resolução/FPS originais com `kdenlive_auto_project_from_media`.\n\
+                 2. Detecte e corte silêncios longos (`kdenlive_auto_cut_silence`) preservando respiração natural.\n\
+                 3. Aplique o preset de voz `clean_voice_podcast` (`kdenlive_apply_effect_preset`) e normalize para -16 LUFS (`kdenlive_normalize_audio`).\n\
+                 4. Se houver trilha de fundo, aplique `kdenlive_duck_audio` sincronizado com os segmentos de fala.\n\
+                 5. Marque tópicos principais (`kdenlive_add_marker`), exporte os capítulos YouTube (`kdenlive_export_chapters`) e valide o projeto (`kdenlive_validate_project`)."
+            ),
+        ),
+        "cinematic-grade" => (
+            "Color grading cinematográfico preservando resolução e FPS originais",
+            format!(
+                "Faça uma finalização cinematográfica{media_clause}{style_clause} usando o Kdenlive MCP:\n\
+                 1. Preserve 100% a resolução, aspect ratio e FPS originais com `kdenlive_auto_project_from_media` (sem bordas pretas/letterbox).\n\
+                 2. Liste os assets locais (`kdenlive_list_assets`) e aplique uma LUT `.cube` (`kdenlive_apply_lut`) ou preset cinematográfico (`kdenlive_apply_effect_preset`) ajustando intensidade.\n\
+                 3. Adicione fades suaves de entrada/saída (`kdenlive_add_fade`) e transições discretas quando houver múltiplos cortes.\n\
+                 4. Renderize preview inline (`kdenlive_render_preview` / `kdenlive_render_contact_sheet` com `return_image: true`) para aprovar a cor.\n\
+                 5. Exporte em alta qualidade com aceleração GPU (`kdenlive_export_video`, `hw_accel: \"auto\"`)."
+            ),
+        ),
+        _ => {
+            return json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32602,
+                    "message": format!("Prompt desconhecido: {name}")
+                }
+            });
+        }
+    };
+
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "description": description,
+            "messages": [{
+                "role": "user",
+                "content": {
+                    "type": "text",
+                    "text": prompt_text
+                }
+            }]
+        }
+    })
+}
+
+fn execute_tool_call(
+    id: &Value,
+    name: &str,
+    args: &Value,
+    progress_token: Option<Value>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+) -> Value {
+    if cancel_flag
+        .as_ref()
+        .map(|f| f.load(Ordering::Relaxed))
+        .unwrap_or(false)
+    {
+        return json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&json!({
+                        "error": format!("Operação '{name}' cancelada pelo cliente antes de iniciar."),
+                        "type": "ProcessError"
+                    })).unwrap_or_else(|_| "Operação cancelada pelo cliente.".to_string())
+                }],
+                "isError": true
+            }
+        });
+    }
+
+    let _ctx_guard = RequestContextGuard::activate(progress_token, cancel_flag);
+    let res = tools::dispatch(name, args);
+    match res {
+        Ok(value) => {
+            let mut content = vec![json!({
+                "type": "text",
+                "text": serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+            })];
+            let is_image_tool = matches!(
+                name,
+                "kdenlive_render_preview"
+                    | "kdenlive_render_contact_sheet"
+                    | "kdenlive_generate_filmstrip"
+            );
+            if is_image_tool
+                && args.get("return_image").and_then(Value::as_bool) == Some(true)
+            {
+                let img_path = value
+                    .get("output_path")
+                    .and_then(Value::as_str)
+                    .or_else(|| args.get("output_path").and_then(Value::as_str));
+                if let Some(raw_path) = img_path {
+                    let p = Path::new(raw_path);
+                    if let Ok(meta) = fs::metadata(p) {
+                        if meta.is_file() && meta.len() <= MAX_INLINE_IMAGE_BYTES {
+                            if let Ok(bytes) = fs::read(p) {
+                                content.push(json!({
+                                    "type": "image",
+                                    "data": encode_base64(&bytes),
+                                    "mimeType": detect_image_mime(p)
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": content,
+                    "isError": false
+                }
+            })
+        }
+        Err(err) => {
+            let mut err_payload = json!({
+                "error": err.message,
+                "type": err.kind
+            });
+            if let Some(ref hint) = err.hint {
+                err_payload["hint"] = json!(hint);
+            }
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string_pretty(&err_payload).unwrap_or_else(|_| err.to_string())
+                    }],
+                    "isError": true
+                }
+            })
+        }
+    }
+}
 
 fn handle_request(req: &Value) -> Option<Value> {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    if method == "notifications/cancelled" {
+        if let Some(req_id) = req.get("params").and_then(|p| p.get("requestId")) {
+            let _ = cancel_request_by_id(req_id);
+        }
+        return None;
+    }
+    if method.starts_with("notifications/") {
+        return None;
+    }
     let id = req.get("id")?;
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
     match method {
         "initialize" => {
-            let client_ver = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2024-11-05");
+            let client_ver = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("2024-11-05");
             let ver = if SUPPORTED_PROTOCOL_VERSIONS.contains(&client_ver) {
                 client_ver
             } else {
@@ -33,7 +613,12 @@ fn handle_request(req: &Value) -> Option<Value> {
                 "id": id,
                 "result": {
                     "protocolVersion": ver,
-                    "capabilities": { "tools": {} },
+                    "capabilities": {
+                        "tools": {},
+                        "logging": {},
+                        "resources": {},
+                        "prompts": {}
+                    },
                     "serverInfo": {
                         "name": SERVER_NAME,
                         "version": SERVER_VERSION
@@ -42,49 +627,45 @@ fn handle_request(req: &Value) -> Option<Value> {
                 }
             }))
         }
-        "ping" => Some(json!({
+        "ping" | "logging/setLevel" => Some(json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": {}
         })),
+        "resources/list" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "resources": mcp_resources_list()
+            }
+        })),
+        "resources/read" => Some(handle_resources_read(id, &params)),
+        "prompts/list" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "prompts": mcp_prompts_list()
+            }
+        })),
+        "prompts/get" => Some(handle_prompts_get(id, &params)),
         "tools/list" => Some(json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": {
-                "tools": tools::list_tools()
+                "tools": list_annotated_tools()
             }
         })),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let res = tools::dispatch(name, &args);
-            match res {
-                Ok(value) => Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
-                        }],
-                        "isError": false
-                    }
-                })),
-                Err(err) => Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "content": [{
-                            "type": "text",
-                            "text": serde_json::to_string_pretty(&json!({
-                                "error": err.message,
-                                "type": err.kind
-                            })).unwrap_or_else(|_| err.to_string())
-                        }],
-                        "isError": true
-                    }
-                })),
-            }
+            let progress_token = params
+                .get("_meta")
+                .and_then(|m| m.get("progressToken"))
+                .cloned();
+            let (key, cancel_flag) = register_cancel(id);
+            let resp = execute_tool_call(id, name, &args, progress_token, Some(cancel_flag));
+            unregister_cancel(&key);
+            Some(resp)
         }
         _ => Some(json!({
             "jsonrpc": "2.0",
@@ -97,33 +678,274 @@ fn handle_request(req: &Value) -> Option<Value> {
     }
 }
 
-fn main() {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
+struct ToolJob {
+    id: Value,
+    id_key: String,
+    name: String,
+    args: Value,
+    progress_token: Option<Value>,
+    cancel_flag: Arc<AtomicBool>,
+}
 
+fn main() {
+    let (tx, rx) = mpsc::channel::<ToolJob>();
+    let worker = std::thread::spawn(move || {
+        while let Ok(job) = rx.recv() {
+            let resp = execute_tool_call(
+                &job.id,
+                &job.name,
+                &job.args,
+                job.progress_token,
+                Some(job.cancel_flag),
+            );
+            unregister_cancel(&job.id_key);
+            write_json_line(&resp);
+        }
+    });
+
+    let stdin = io::stdin();
     for line_res in stdin.lock().lines() {
         let Ok(line) = line_res else { break; };
-        let trimmed = line.trim();
+        let trimmed = line.trim().trim_start_matches('\u{FEFF}').trim();
         if trimmed.is_empty() {
             continue;
         }
-        let resp = match serde_json::from_str::<Value>(trimmed) {
-            Ok(req) => handle_request(&req),
-            Err(e) => Some(json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": {
-                    "code": -32700,
-                    "message": format!("Parse error: {e}")
-                }
-            })),
-        };
-        if let Some(msg) = resp {
-            if let Ok(serialized) = serde_json::to_string(&msg) {
-                let _ = writeln!(out, "{serialized}");
-                let _ = out.flush();
+        let req = match serde_json::from_str::<Value>(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                write_json_line(&json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": format!("Parse error: {e}")
+                    }
+                }));
+                continue;
             }
+        };
+
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        if method == "tools/call" {
+            if let Some(id) = req.get("id").cloned() {
+                let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let progress_token = params
+                    .get("_meta")
+                    .and_then(|m| m.get("progressToken"))
+                    .cloned();
+                let (key, cancel_flag) = register_cancel(&id);
+                let job = ToolJob {
+                    id,
+                    id_key: key,
+                    name,
+                    args,
+                    progress_token,
+                    cancel_flag,
+                };
+                if tx.send(job).is_err() {
+                    break;
+                }
+            }
+            continue;
         }
+
+        if let Some(msg) = handle_request(&req) {
+            write_json_line(&msg);
+        }
+    }
+
+    // Close the tool queue and wait for all queued FIFO tool calls to finish cleanly.
+    drop(tx);
+    let _ = worker.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_base64_rfc4648_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
+        assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(encode_base64(&[0x00, 0xFF, 0x80, 0x7F]), "AP+Afw==");
+    }
+
+    #[test]
+    fn tool_annotations_match_categories() {
+        let ro = tool_annotations_for("kdenlive_inspect_project");
+        assert_eq!(ro["readOnlyHint"], json!(true));
+        assert_eq!(ro["destructiveHint"], json!(false));
+        assert_eq!(ro["idempotentHint"], json!(true));
+        assert_eq!(ro["openWorldHint"], json!(false));
+
+        let snaps = tool_annotations_for("kdenlive_list_snapshots");
+        assert_eq!(snaps["readOnlyHint"], json!(true));
+        assert_eq!(snaps["destructiveHint"], json!(false));
+        assert_eq!(snaps["idempotentHint"], json!(true));
+
+        let chapters = tool_annotations_for("kdenlive_export_chapters");
+        assert_eq!(chapters["readOnlyHint"], json!(false));
+        assert_eq!(chapters["destructiveHint"], json!(false));
+        assert_eq!(chapters["idempotentHint"], json!(true));
+
+        for d_name in [
+            "kdenlive_remove_clip",
+            "kdenlive_undo",
+            "kdenlive_swap_proxy",
+            "kdenlive_export_video",
+            "kdenlive_lossless_cut",
+            "kdenlive_extract_audio",
+            "kdenlive_generate_proxy",
+            "kdenlive_stabilize_video",
+            "kdenlive_render_preview",
+            "kdenlive_render_contact_sheet",
+            "kdenlive_generate_filmstrip",
+        ] {
+            let destr = tool_annotations_for(d_name);
+            assert_eq!(destr["readOnlyHint"], json!(false), "{d_name}");
+            assert_eq!(destr["destructiveHint"], json!(true), "{d_name}");
+            assert_eq!(destr["idempotentHint"], json!(false), "{d_name}");
+            assert_eq!(destr["openWorldHint"], json!(false), "{d_name}");
+        }
+
+        let open_app = tool_annotations_for("kdenlive_open_in_app");
+        assert_eq!(open_app["readOnlyHint"], json!(false));
+        assert_eq!(open_app["destructiveHint"], json!(false));
+        assert_eq!(open_app["idempotentHint"], json!(false));
+
+        let idem = tool_annotations_for("kdenlive_set_track_state");
+        assert_eq!(idem["readOnlyHint"], json!(false));
+        assert_eq!(idem["destructiveHint"], json!(false));
+        assert_eq!(idem["idempotentHint"], json!(true));
+        assert_eq!(idem["openWorldHint"], json!(false));
+
+        let mut_op = tool_annotations_for("kdenlive_add_clip");
+        assert_eq!(mut_op["readOnlyHint"], json!(false));
+        assert_eq!(mut_op["destructiveHint"], json!(false));
+        assert_eq!(mut_op["idempotentHint"], json!(false));
+        assert_eq!(mut_op["openWorldHint"], json!(false));
+    }
+
+    #[test]
+    fn handle_request_protocol_methods() {
+        let init = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        }))
+        .expect("initialize response");
+        assert_eq!(init["result"]["protocolVersion"], json!("2025-06-18"));
+        assert_eq!(init["result"]["serverInfo"]["name"], json!("kdenlive"));
+        assert!(init["result"]["capabilities"]["resources"].is_object());
+        assert!(init["result"]["capabilities"]["prompts"].is_object());
+
+        let ping = handle_request(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))
+            .expect("ping response");
+        assert_eq!(ping["result"], json!({}));
+
+        let log = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "logging/setLevel",
+            "params": { "level": "info" }
+        }))
+        .expect("logging/setLevel response");
+        assert_eq!(log["result"], json!({}));
+
+        let res = handle_request(&json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list" }))
+            .expect("resources/list response");
+        let resources = res["result"]["resources"].as_array().expect("resources array");
+        assert_eq!(resources.len(), 2);
+        assert_eq!(resources[0]["uri"], json!("kdenlive://presets"));
+        assert_eq!(resources[1]["uri"], json!("kdenlive://assets"));
+
+        let res_read = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "resources/read",
+            "params": { "uri": "kdenlive://presets" }
+        }))
+        .expect("resources/read response");
+        let contents = res_read["result"]["contents"].as_array().expect("contents array");
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents[0]["uri"], json!("kdenlive://presets"));
+        assert_eq!(contents[0]["mimeType"], json!("application/json"));
+        let parsed_presets: Value =
+            serde_json::from_str(contents[0]["text"].as_str().unwrap()).expect("valid presets json");
+        assert!(parsed_presets["project_presets"].is_array());
+        assert!(parsed_presets["export_presets"].is_array());
+
+        let res_bad = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "resources/read",
+            "params": { "uri": "kdenlive://nonexistent" }
+        }))
+        .expect("resources/read error response");
+        assert_eq!(res_bad["error"]["code"], json!(-32602));
+
+        let prompts = handle_request(&json!({ "jsonrpc": "2.0", "id": 5, "method": "prompts/list" }))
+            .expect("prompts/list response");
+        let prompt_arr = prompts["result"]["prompts"].as_array().expect("prompts array");
+        assert_eq!(prompt_arr.len(), 3);
+        assert_eq!(prompt_arr[0]["name"], json!("edit-reels"));
+        assert_eq!(prompt_arr[1]["name"], json!("clean-podcast"));
+        assert_eq!(prompt_arr[2]["name"], json!("cinematic-grade"));
+
+        let prompt_get = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 51,
+            "method": "prompts/get",
+            "params": {
+                "name": "edit-reels",
+                "arguments": {
+                    "media_path": "C:/videos/demo.mp4",
+                    "style": "dinâmico"
+                }
+            }
+        }))
+        .expect("prompts/get response");
+        let msg_text = prompt_get["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .expect("prompt message text");
+        assert!(msg_text.contains("C:/videos/demo.mp4"));
+        assert!(msg_text.contains("dinâmico"));
+
+        let prompt_bad = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 52,
+            "method": "prompts/get",
+            "params": { "name": "unknown-prompt" }
+        }))
+        .expect("prompts/get error response");
+        assert_eq!(prompt_bad["error"]["code"], json!(-32602));
+
+        let notif_init = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }));
+        assert!(notif_init.is_none());
+
+        let (k, flag) = register_cancel(&json!(99));
+        let notif_cancel = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": 99 }
+        }));
+        assert!(notif_cancel.is_none());
+        assert!(flag.load(Ordering::Relaxed));
+        unregister_cancel(&k);
     }
 }

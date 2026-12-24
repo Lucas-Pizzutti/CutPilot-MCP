@@ -1,11 +1,11 @@
 {
   "name": "kdenlive",
   "displayName": "Kdenlive Video Editor (Rust)",
-  "description": "Servidor MCP nativo em Rust para edição completa de projetos Kdenlive (.kdenlive / MLT XML): timelines, cortes, split, speed (timewarp), legendas SRT, remoção automática de silêncio, detecção de cenas, corte lossless (-c copy), proxies e exportação com aceleração de GPU (Intel QSV / NVENC / AMF).",
-  "version": "0.2.0",
+  "description": "Servidor MCP nativo em Rust (64 ferramentas) para edição completa de projetos Kdenlive (.kdenlive / MLT XML): undo/snapshots automáticos, legendas estilizadas ASS (Reels/Karaoke), chroma key + despill, estabilização vidstab 2-pass, proxy swap 1-clique, capítulos YouTube/FFmetadata, cancelamento cooperativo e progresso em tempo real, Resources/Prompts MCP, compatibilidade GUI multi-tractor e exportação GPU multiplataforma.",
+  "version": "0.7.2",
   "suggestedPrompts": [
     "Verifique meu ambiente, GPU e encoders de hardware suportados para o Kdenlive",
     "Crie um projeto Kdenlive com preset youtube_1080p30 e remova automaticamente os silêncios do meu vídeo",
-    "Importe um arquivo .srt de legendas e exporte o vídeo usando aceleração de GPU"
+    "Adicione legendas estilizadas estilo Reels/Karaoke a partir do meu .srt e exporte usando aceleração de GPU"
   ]
 }

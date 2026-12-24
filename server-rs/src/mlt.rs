@@ -1,14 +1,22 @@
 use crate::error::{AppError, AppResult};
-use crate::timecode::{parse_srt_tc, parse_time_str, seconds_to_frames, seconds_to_tc};
-use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use crate::timecode::{
+    frames_to_seconds, is_int_frame_str, parse_srt_tc, parse_time_str, parse_xml_frame,
+    parse_xml_out_exclusive_s, seconds_to_frames, seconds_to_tc,
+};
+use quick_xml::events::{BytesCData, BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+const MAX_HISTORY_SNAPSHOTS: usize = 20;
+static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 // ---------------------------------------------------------------------------
 // Minimal lossless XML DOM preserving element order, attributes & text
@@ -18,6 +26,7 @@ use uuid::Uuid;
 pub enum XmlNode {
     Element(XmlElement),
     Text(String),
+    CData(String),
     Comment(String),
 }
 
@@ -55,19 +64,29 @@ impl XmlElement {
         }
     }
 
+    pub fn remove_attr(&mut self, key: &str) {
+        self.attrs.retain(|(k, _)| k != key);
+    }
+
     pub fn text_content(&self) -> String {
         let mut s = String::new();
         for c in &self.children {
-            if let XmlNode::Text(t) = c {
-                s.push_str(t);
+            match c {
+                XmlNode::Text(t) | XmlNode::CData(t) => s.push_str(t),
+                _ => {}
             }
         }
         s
     }
 
     pub fn set_text(&mut self, text: impl Into<String>) {
-        self.children.retain(|n| !matches!(n, XmlNode::Text(_)));
+        self.children.retain(|n| !matches!(n, XmlNode::Text(_) | XmlNode::CData(_)));
         self.children.push(XmlNode::Text(text.into()));
+    }
+
+    pub fn set_cdata(&mut self, cdata: impl Into<String>) {
+        self.children.retain(|n| !matches!(n, XmlNode::Text(_) | XmlNode::CData(_)));
+        self.children.push(XmlNode::CData(cdata.into()));
     }
 
     pub fn child_elements(&self) -> impl Iterator<Item = &XmlElement> {
@@ -119,6 +138,36 @@ impl XmlElement {
         } else {
             self.children.push(XmlNode::Element(prop));
         }
+    }
+
+    pub fn set_prop_cdata(&mut self, prop_name: impl Into<String>, cdata: impl Into<String>) {
+        let pname = prop_name.into();
+        let val = cdata.into();
+        if let Some(existing) = self
+            .child_elements_mut()
+            .find(|e| e.name == "property" && e.attr("name") == Some(pname.as_str()))
+        {
+            existing.set_cdata(val);
+            return;
+        }
+        let mut prop = XmlElement::with_attrs("property", vec![("name", pname)]);
+        prop.set_cdata(val);
+        let insert_idx = self.children.iter().position(|n| {
+            matches!(n, XmlNode::Element(e) if matches!(e.name.as_str(), "entry" | "blank" | "track" | "transition" | "filter"))
+        });
+        if let Some(idx) = insert_idx {
+            self.children.insert(idx, XmlNode::Element(prop));
+        } else {
+            self.children.push(XmlNode::Element(prop));
+        }
+    }
+
+    pub fn remove_prop(&mut self, prop_name: &str) -> bool {
+        let before = self.children.len();
+        self.children.retain(|n| {
+            !matches!(n, XmlNode::Element(e) if e.name == "property" && e.attr("name") == Some(prop_name))
+        });
+        self.children.len() < before
     }
 
     pub fn push_child(&mut self, el: XmlElement) {
@@ -180,8 +229,8 @@ pub fn parse_xml(xml: &str) -> AppResult<XmlElement> {
             }
             Event::Text(t) => {
                 let text = t.unescape()?.into_owned();
-                if !text.trim().is_empty() {
-                    if let Some(parent) = stack.last_mut() {
+                if let Some(parent) = stack.last_mut() {
+                    if !text.trim().is_empty() || parent.name == "property" {
                         parent.children.push(XmlNode::Text(text));
                     }
                 }
@@ -189,7 +238,7 @@ pub fn parse_xml(xml: &str) -> AppResult<XmlElement> {
             Event::CData(c) => {
                 let text = String::from_utf8_lossy(c.as_ref()).into_owned();
                 if let Some(parent) = stack.last_mut() {
-                    parent.children.push(XmlNode::Text(text));
+                    parent.children.push(XmlNode::CData(text));
                 }
             }
             Event::Comment(c) => {
@@ -218,6 +267,25 @@ pub fn serialize_xml(root: &XmlElement) -> AppResult<String> {
     Ok(s)
 }
 
+pub fn serialize_xml_fragment(root: &XmlElement) -> AppResult<String> {
+    let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 1);
+    write_element(&mut writer, root)?;
+    let bytes = writer.into_inner().into_inner();
+    String::from_utf8(bytes).map_err(|e| AppError::xml(e.to_string()))
+}
+
+fn write_safe_cdata(writer: &mut Writer<Cursor<Vec<u8>>>, raw: &str) -> AppResult<()> {
+    // Split any literal `]]>` sequence across adjacent CDATA sections so XML stays strictly well-formed.
+    let mut rest = raw;
+    while let Some(pos) = rest.find("]]>") {
+        let prefix = &rest[..pos + 2];
+        writer.write_event(Event::CData(BytesCData::new(prefix)))?;
+        rest = &rest[pos + 2..];
+    }
+    writer.write_event(Event::CData(BytesCData::new(rest)))?;
+    Ok(())
+}
+
 fn write_element(writer: &mut Writer<Cursor<Vec<u8>>>, el: &XmlElement) -> AppResult<()> {
     let mut start = BytesStart::new(&el.name);
     for (k, v) in &el.attrs {
@@ -227,6 +295,7 @@ fn write_element(writer: &mut Writer<Cursor<Vec<u8>>>, el: &XmlElement) -> AppRe
         .children
         .iter()
         .any(|c| matches!(c, XmlNode::Element(_) | XmlNode::Comment(_)));
+    let has_cdata = el.children.iter().any(|c| matches!(c, XmlNode::CData(_)));
     let text_only: String = el
         .children
         .iter()
@@ -238,9 +307,23 @@ fn write_element(writer: &mut Writer<Cursor<Vec<u8>>>, el: &XmlElement) -> AppRe
 
     if el.children.is_empty() {
         writer.write_event(Event::Empty(start))?;
-    } else if !has_element_or_comment {
+    } else if !has_element_or_comment && !has_cdata {
         writer.write_event(Event::Start(start))?;
         writer.write_event(Event::Text(BytesText::new(&text_only)))?;
+        writer.write_event(Event::End(BytesEnd::new(&el.name)))?;
+    } else if !has_element_or_comment && has_cdata {
+        writer.write_event(Event::Start(start))?;
+        for child in &el.children {
+            match child {
+                XmlNode::CData(c) => write_safe_cdata(writer, c.as_str())?,
+                XmlNode::Text(t) => {
+                    if !t.is_empty() {
+                        writer.write_event(Event::Text(BytesText::new(t)))?;
+                    }
+                }
+                _ => {}
+            }
+        }
         writer.write_event(Event::End(BytesEnd::new(&el.name)))?;
     } else {
         writer.write_event(Event::Start(start))?;
@@ -251,6 +334,9 @@ fn write_element(writer: &mut Writer<Cursor<Vec<u8>>>, el: &XmlElement) -> AppRe
                     if !t.trim().is_empty() {
                         writer.write_event(Event::Text(BytesText::new(t)))?;
                     }
+                }
+                XmlNode::CData(c) => {
+                    write_safe_cdata(writer, c.as_str())?;
                 }
                 XmlNode::Comment(c) => {
                     writer.write_event(Event::Comment(BytesText::new(c)))?;
@@ -276,6 +362,194 @@ pub fn norm_path(p: &Path) -> String {
     let s = canonical.to_string_lossy().replace('\\', "/");
     // Strip Windows extended-length prefix \\?\ -> //?/
     s.strip_prefix("//?/").unwrap_or(&s).to_string()
+}
+
+fn normalize_lexical_path(p: &Path) -> String {
+    let mut stack: Vec<String> = Vec::new();
+    let mut prefix_str = String::new();
+    let mut has_root = false;
+    for comp in p.components() {
+        match comp {
+            Component::Prefix(pre) => {
+                prefix_str = pre.as_os_str().to_string_lossy().replace('\\', "/");
+            }
+            Component::RootDir => {
+                has_root = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if let Some(last) = stack.last() {
+                    if last != ".." {
+                        stack.pop();
+                    } else if !has_root {
+                        stack.push("..".to_string());
+                    }
+                } else if !has_root {
+                    stack.push("..".to_string());
+                }
+            }
+            Component::Normal(s) => {
+                stack.push(s.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut out = String::new();
+    if !prefix_str.is_empty() {
+        out.push_str(&prefix_str);
+    }
+    if has_root {
+        out.push('/');
+    }
+    out.push_str(&stack.join("/"));
+    let clean = out.replace('\\', "/");
+    clean.strip_prefix("//?/").unwrap_or(&clean).to_string()
+}
+
+fn canonical_resource_key(s: &str) -> String {
+    let replaced = s.trim().replace('\\', "/");
+    let stripped = replaced.strip_prefix("//?/").unwrap_or(&replaced);
+    #[cfg(windows)]
+    {
+        stripped.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        stripped.to_string()
+    }
+}
+
+pub fn is_generative_service(service: &str) -> bool {
+    let s = service.trim().to_lowercase();
+    matches!(
+        s.as_str(),
+        "tone" | "noise" | "count" | "colour" | "color" | "qtext" | "kdenlivetitle"
+    ) || s.starts_with("frei0r.")
+}
+
+#[derive(Debug, Clone)]
+struct SnapshotEntry {
+    id: String,
+    path: PathBuf,
+    size_bytes: u64,
+    timestamp_ms: u64,
+    seq: u64,
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn parse_snapshot_meta(path: &Path) -> Option<SnapshotEntry> {
+    if !path.is_file() {
+        return None;
+    }
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    if !ext.eq_ignore_ascii_case("kdenlive") {
+        return None;
+    }
+    let id = path.file_stem()?.to_str()?.to_string();
+    let meta = fs::metadata(path).ok()?;
+    let size_bytes = meta.len();
+    let (timestamp_ms, seq) = if let Some((ts_s, seq_s)) = id.split_once('_') {
+        let ts = ts_s.parse::<u64>().unwrap_or(0);
+        let sq = seq_s.parse::<u64>().unwrap_or(0);
+        (ts, sq)
+    } else {
+        let ts = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        (ts, 0)
+    };
+    Some(SnapshotEntry {
+        id,
+        path: path.to_path_buf(),
+        size_bytes,
+        timestamp_ms,
+        seq,
+    })
+}
+
+fn collect_snapshots_sorted(hdir: &Path) -> Vec<SnapshotEntry> {
+    let Ok(rd) = fs::read_dir(hdir) else {
+        return Vec::new();
+    };
+    let mut list: Vec<SnapshotEntry> = rd
+        .flatten()
+        .filter_map(|e| parse_snapshot_meta(&e.path()))
+        .collect();
+    list.sort_by(|a, b| {
+        b.timestamp_ms
+            .cmp(&a.timestamp_ms)
+            .then_with(|| b.seq.cmp(&a.seq))
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    list
+}
+
+fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> AppResult<()> {
+    let parent_dir = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    if let Some(ref parent) = parent_dir {
+        fs::create_dir_all(parent)?;
+    }
+    let fname = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project.kdenlive");
+    let tmp_name = format!(".{fname}.{}.tmp", Uuid::new_v4().simple());
+    let tmp_path = match parent_dir {
+        Some(ref dir) => dir.join(&tmp_name),
+        None => PathBuf::from(&tmp_name),
+    };
+    fs::write(&tmp_path, bytes)?;
+    if let Err(first_err) = fs::rename(&tmp_path, dest) {
+        // Brief retry for Windows antivirus / file watcher transient lock
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        if let Err(_second_err) = fs::rename(&tmp_path, dest) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(AppError::io(format!(
+                "Falha ao salvar projeto de forma atômica em {}: {first_err}",
+                dest.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn format_youtube_ts(seconds: f64, use_hours: bool) -> String {
+    let total_s = seconds.max(0.0).round() as u64;
+    let s = total_s % 60;
+    let total_m = total_s / 60;
+    let m = total_m % 60;
+    let h = total_m / 60;
+    if use_hours || h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn escape_ffmetadata_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' | '=' | ';' | '#' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\r' | '\n' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 pub fn gcd(mut a: u32, mut b: u32) -> u32 {
@@ -306,6 +580,27 @@ pub fn parse_xml_time(raw: &str, fps: f64) -> f64 {
 pub struct MltProject {
     pub path: PathBuf,
     pub root: XmlElement,
+}
+
+/// Splits an MLT timewarp resource prefix (`"0.5500:C:/clip.mp4"` or legacy `"timewarp:2.0:C:/clip.mp4"`).
+/// Windows drive letters (`"C:/..."`) never parse as `f64`, so normal paths return `(None, trimmed)`.
+pub(crate) fn split_timewarp_resource(raw: &str) -> (Option<String>, &str) {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("timewarp:") {
+        if let Some((speed, path)) = rest.split_once(':') {
+            return (Some(format!("timewarp:{speed}:")), path);
+        }
+    }
+    if let Some((speed, path)) = trimmed.split_once(':') {
+        if !speed.is_empty() && !path.is_empty() {
+            if let Ok(val) = speed.parse::<f64>() {
+                if val.is_finite() && val != 0.0 {
+                    return (Some(format!("{speed}:")), path);
+                }
+            }
+        }
+    }
+    (None, trimmed)
 }
 
 impl MltProject {
@@ -442,16 +737,269 @@ impl MltProject {
         Ok(Self { path: p, root })
     }
 
-    pub fn save(&mut self) -> AppResult<f64> {
-        let total = self.update_timeline_length();
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
+    pub fn history_dir(project_path: &Path) -> PathBuf {
+        let stem = project_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("project");
+        let dir_name = format!(".{stem}.kdenlive.history");
+        match project_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(parent) => parent.join(dir_name),
+            None => PathBuf::from(dir_name),
+        }
+    }
+
+    fn create_auto_snapshot(&self) {
+        if !self.path.is_file() {
+            return;
+        }
+        let hdir = Self::history_dir(&self.path);
+        if fs::create_dir_all(&hdir).is_err() {
+            return;
+        }
+        let ts = now_unix_ms();
+        let seq = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let snap_path = hdir.join(format!("{ts:013}_{seq:06}.kdenlive"));
+        if fs::copy(&self.path, &snap_path).is_err() {
+            return;
+        }
+        let snaps = collect_snapshots_sorted(&hdir);
+        for old in snaps.iter().skip(MAX_HISTORY_SNAPSHOTS) {
+            let _ = fs::remove_file(&old.path);
+        }
+    }
+
+    pub fn list_snapshots(project_path: &str) -> AppResult<Vec<Value>> {
+        let p = Path::new(project_path);
+        let hdir = Self::history_dir(p);
+        if !hdir.is_dir() {
+            if !p.is_file() {
+                return Err(AppError::not_found(format!(
+                    "Projeto não encontrado: {}",
+                    p.display()
+                ))
+                .with_hint("Verifique o caminho informado em project_path."));
+            }
+            return Ok(Vec::new());
+        }
+        let snaps = collect_snapshots_sorted(&hdir);
+        Ok(snaps
+            .into_iter()
+            .map(|s| {
+                json!({
+                    "id": s.id,
+                    "path": norm_path(&s.path),
+                    "size_bytes": s.size_bytes,
+                    "timestamp_ms": s.timestamp_ms,
+                })
+            })
+            .collect())
+    }
+
+    pub fn restore_snapshot(
+        project_path: &str,
+        snapshot_id: Option<&str>,
+        steps_back: usize,
+    ) -> AppResult<Value> {
+        let proj_path = Path::new(project_path);
+        let hdir = Self::history_dir(proj_path);
+        let snaps = collect_snapshots_sorted(&hdir);
+        if snaps.is_empty() {
+            return Err(AppError::not_found(format!(
+                "Nenhum snapshot de histórico disponível para '{}'.",
+                proj_path.display()
+            ))
+            .with_hint("Snapshots automáticos são criados antes de cada salvamento sobre um projeto existente."));
+        }
+
+        let target_idx = if let Some(req_id) = snapshot_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let clean_id = req_id.strip_suffix(".kdenlive").unwrap_or(req_id);
+            snaps
+                .iter()
+                .position(|s| s.id == clean_id)
+                .ok_or_else(|| {
+                    AppError::not_found(format!("Snapshot '{req_id}' não encontrado no histórico."))
+                        .with_hint("Use kdenlive_list_snapshots para listar os IDs disponíveis.")
+                })?
+        } else {
+            let steps = steps_back.max(1);
+            let idx = steps - 1;
+            if idx >= snaps.len() {
+                return Err(AppError::invalid_arg(format!(
+                    "steps={steps} excede os {} snapshot(s) disponíveis no histórico.",
+                    snaps.len()
+                ))
+                .with_hint("Informe um valor menor para steps ou consulte kdenlive_list_snapshots."));
+            }
+            idx
+        };
+
+        let target = snaps[target_idx].clone();
+        let snap_bytes = fs::read(&target.path)?;
+
+        // Save current state as a redo backup in .redo subdirectory (outside undo stack)
+        let mut redo_backup_path: Option<String> = None;
+        if proj_path.is_file() {
+            let redo_dir = hdir.join(".redo");
+            if fs::create_dir_all(&redo_dir).is_ok() {
+                let ts = now_unix_ms();
+                let seq = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+                let redo_file = redo_dir.join(format!("{ts:013}_{seq:06}.kdenlive"));
+                if fs::copy(proj_path, &redo_file).is_ok() {
+                    redo_backup_path = Some(norm_path(&redo_file));
+                }
             }
         }
+
+        // Atomically overwrite project_path with the restored snapshot
+        atomic_write_bytes(proj_path, &snap_bytes)?;
+
+        // Consume restored snapshot and any newer snapshots so repeated undo walks backwards
+        for consumed in &snaps[..=target_idx] {
+            let _ = fs::remove_file(&consumed.path);
+        }
+        let remaining = snaps.len().saturating_sub(target_idx + 1);
+
+        Ok(json!({
+            "status": "restored",
+            "project_path": norm_path(proj_path),
+            "restored_snapshot_id": target.id,
+            "restored_timestamp_ms": target.timestamp_ms,
+            "steps_reverted": target_idx + 1,
+            "remaining_snapshots": remaining,
+            "redo_backup_path": redo_backup_path,
+        }))
+    }
+
+    pub fn resolve_resource_path(&self, raw_resource: &str) -> String {
+        let (_, stripped) = split_timewarp_resource(raw_resource);
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let raw_p = Path::new(trimmed);
+        if raw_p.is_absolute() {
+            return if raw_p.exists() {
+                norm_path(raw_p)
+            } else {
+                normalize_lexical_path(raw_p)
+            };
+        }
+
+        let proj_parent = self
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+
+        let mlt_root_dir = self
+            .root
+            .attr("root")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|r| {
+                let rp = PathBuf::from(r);
+                if rp.is_absolute() {
+                    rp
+                } else if let Some(ref parent) = proj_parent {
+                    parent.join(rp)
+                } else {
+                    rp
+                }
+            });
+
+        if let Some(ref root_dir) = mlt_root_dir {
+            let cand = root_dir.join(trimmed);
+            if cand.exists() {
+                return norm_path(&cand);
+            }
+        }
+        if let Some(ref parent) = proj_parent {
+            let cand = parent.join(trimmed);
+            if cand.exists() {
+                return norm_path(&cand);
+            }
+        }
+
+        if let Some(root_dir) = mlt_root_dir {
+            normalize_lexical_path(&root_dir.join(trimmed))
+        } else if let Some(parent) = proj_parent {
+            normalize_lexical_path(&parent.join(trimmed))
+        } else {
+            normalize_lexical_path(raw_p)
+        }
+    }
+
+    pub fn save(&mut self) -> AppResult<f64> {
+        let total = self.update_timeline_length();
+        // Save automatic undo snapshot before overwriting an existing file (gracefully ignoring errors)
+        self.create_auto_snapshot();
         let xml = serialize_xml(&self.root)?;
-        fs::write(&self.path, xml)?;
+        atomic_write_bytes(&self.path, xml.as_bytes())?;
         Ok(total)
+    }
+
+    /// Exact duration of a producer in seconds, honoring MLT `length` property or inclusive `out` frame.
+    pub fn producer_duration_seconds(&self, prod: &XmlElement) -> f64 {
+        let fps = self.fps();
+        if let Some(len_prop) = prod.get_prop("length") {
+            let trimmed = len_prop.trim();
+            if is_int_frame_str(trimmed) {
+                if let Ok(frames) = trimmed.parse::<u64>() {
+                    if frames > 0 {
+                        return frames_to_seconds(frames, fps);
+                    }
+                }
+            } else if !trimmed.is_empty() {
+                let s = parse_time_str(trimmed, fps);
+                if s > 0.0 {
+                    return s;
+                }
+            }
+        }
+        if let Some(out_attr) = prod.attr("out") {
+            return parse_xml_out_exclusive_s(out_attr, fps);
+        }
+        0.0
+    }
+
+    /// Returns `(in_frame, out_frame_inclusive)` for a playlist `<entry>` element.
+    pub fn entry_frame_range(&self, entry: &XmlElement) -> (u64, u64) {
+        let fps = self.fps();
+        let in_f = entry
+            .attr("in")
+            .map(|s| parse_xml_frame(s, fps))
+            .unwrap_or(0);
+        let out_f = if let Some(out_attr) = entry.attr("out") {
+            if is_int_frame_str(out_attr) {
+                parse_xml_frame(out_attr, fps)
+            } else {
+                seconds_to_frames(parse_time_str(out_attr, fps), fps)
+                    .saturating_sub(1)
+                    .max(in_f)
+            }
+        } else if let Some(pid) = entry.attr("producer") {
+            if let Some(prod) = self.find_producer(pid) {
+                let dur_f = seconds_to_frames(self.producer_duration_seconds(prod), fps);
+                dur_f.saturating_sub(1).max(in_f)
+            } else {
+                in_f
+            }
+        } else {
+            in_f
+        };
+        (in_f, out_f.max(in_f))
+    }
+
+    /// Clears all `<entry>` and `<blank>` items from a playlist, preserving track properties and filters.
+    pub fn clear_playlist_items(&mut self, playlist_id: &str) -> AppResult<usize> {
+        let pl = self.playlist_mut(playlist_id)?;
+        let before = pl.children.len();
+        pl.children.retain(|n| {
+            !matches!(n, XmlNode::Element(e) if e.name == "entry" || e.name == "blank")
+        });
+        Ok(before - pl.children.len())
     }
 
     pub fn fps(&self) -> f64 {
@@ -471,16 +1019,178 @@ impl MltProject {
         self.root.find_child("profile").and_then(|p| p.attr("height")).and_then(|s| s.parse().ok()).unwrap_or(1080)
     }
 
+    // -----------------------------------------------------------------------
+    // Multi-tractor hierarchy helpers (Kdenlive GUI 23.08+ / 24.x / 26.x)
+    // -----------------------------------------------------------------------
+
+    /// Returns all `<tractor>` elements in root other than the main project tractor.
+    pub fn sub_tractors(&self) -> Vec<&XmlElement> {
+        let main_idx = self.main_tractor_index();
+        self.root
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| {
+                if Some(i) == main_idx {
+                    return None;
+                }
+                match node {
+                    XmlNode::Element(el) if el.name == "tractor" => Some(el),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// Finds the sub-tractor `<tractor>` (not `main_tractor`) that contains `<track producer="playlist_id"/>`.
+    pub fn find_sub_tractor_for_playlist(&self, playlist_id: &str) -> Option<&XmlElement> {
+        self.sub_tractors().into_iter().find(|st| {
+            st.child_elements()
+                .any(|c| c.name == "track" && c.attr("producer") == Some(playlist_id))
+        })
+    }
+
+    fn find_sub_tractor_index_for_playlist(&self, playlist_id: &str) -> Option<usize> {
+        let main_idx = self.main_tractor_index();
+        self.root.children.iter().enumerate().find_map(|(i, node)| {
+            if Some(i) == main_idx {
+                return None;
+            }
+            match node {
+                XmlNode::Element(el)
+                    if el.name == "tractor"
+                        && el
+                            .child_elements()
+                            .any(|c| c.name == "track" && c.attr("producer") == Some(playlist_id)) =>
+                {
+                    Some(i)
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// Returns the `producer` attribute of the first `<track>` inside `<tractor id="tractor_id">`
+    /// that points to an existing `<playlist>` in the document.
+    pub fn primary_playlist_of_tractor(&self, tractor_id: &str) -> Option<String> {
+        let st = self
+            .sub_tractors()
+            .into_iter()
+            .find(|t| t.attr("id") == Some(tractor_id))?;
+        st.child_elements()
+            .filter(|c| c.name == "track")
+            .filter_map(|t| t.attr("producer"))
+            .find(|&prod| {
+                prod != "main_bin"
+                    && self
+                        .root
+                        .find_child_with_attr("playlist", "id", prod)
+                        .is_some()
+            })
+            .map(String::from)
+    }
+
+    /// Returns `true` if `playlist_id` is an audio track, checking `kdenlive:audio_track == "1"`
+    /// on the `<playlist>` itself OR on its parent sub-tractor.
+    pub fn is_track_audio(&self, playlist_id: &str) -> bool {
+        if let Some(pl) = self.root.find_child_with_attr("playlist", "id", playlist_id) {
+            if pl.get_prop("kdenlive:audio_track").as_deref() == Some("1") {
+                return true;
+            }
+        }
+        if let Some(st) = self.find_sub_tractor_for_playlist(playlist_id) {
+            if st.get_prop("kdenlive:audio_track").as_deref() == Some("1") {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns the display name of a track, checking non-empty `kdenlive:track_name` on the parent
+    /// sub-tractor or on the `<playlist>` itself, falling back to `playlist_id`.
+    pub fn track_display_name(&self, playlist_id: &str) -> String {
+        if let Some(st) = self.find_sub_tractor_for_playlist(playlist_id) {
+            if let Some(name) = st
+                .get_prop("kdenlive:track_name")
+                .filter(|s| !s.trim().is_empty())
+            {
+                return name;
+            }
+        }
+        if let Some(pl) = self.root.find_child_with_attr("playlist", "id", playlist_id) {
+            if let Some(name) = pl
+                .get_prop("kdenlive:track_name")
+                .filter(|s| !s.trim().is_empty())
+            {
+                return name;
+            }
+        }
+        playlist_id.to_string()
+    }
+
+    /// Returns `true` if `playlist_id` is a secondary (index >= 1) playlist inside a sub-tractor
+    /// (used by Kdenlive GUI for same-track mix) and currently contains no entries or blanks.
+    pub fn is_internal_secondary_playlist(&self, playlist_id: &str) -> bool {
+        let Some(st) = self.find_sub_tractor_for_playlist(playlist_id) else {
+            return false;
+        };
+        let primary = st
+            .child_elements()
+            .filter(|c| c.name == "track")
+            .filter_map(|t| t.attr("producer"))
+            .find(|&prod| {
+                prod != "main_bin"
+                    && self
+                        .root
+                        .find_child_with_attr("playlist", "id", prod)
+                        .is_some()
+            });
+        if primary == Some(playlist_id) {
+            return false;
+        }
+        match self.root.find_child_with_attr("playlist", "id", playlist_id) {
+            Some(pl) => pl.playlist_item_indices().is_empty(),
+            None => false,
+        }
+    }
+
+    /// Returns `(primary_playlist_id, is_audio)` for every track in `main_tractor` order,
+    /// skipping `black_track` and unresolvable entries.
+    fn ordered_primary_tracks(&self) -> Vec<(String, bool)> {
+        let Some(tr_idx) = self.main_tractor_index() else {
+            return Vec::new();
+        };
+        let Some(XmlNode::Element(tr)) = self.root.children.get(tr_idx) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for t in tr.child_elements().filter(|e| e.name == "track") {
+            let Some(prod) = t.attr("producer") else { continue; };
+            if prod == "black_track" || prod == "main_bin" {
+                continue;
+            }
+            if self
+                .root
+                .find_child_with_attr("playlist", "id", prod)
+                .is_some()
+            {
+                out.push((prod.to_string(), self.is_track_audio(prod)));
+            } else if let Some(primary) = self.primary_playlist_of_tractor(prod) {
+                let is_aud = self.is_track_audio(&primary);
+                out.push((primary, is_aud));
+            }
+        }
+        out
+    }
+
     pub fn video_duration_seconds(&self) -> f64 {
         let pl_ids: Vec<String> = self
             .root
             .child_elements()
-            .filter(|e| {
-                e.name == "playlist"
-                    && e.attr("id") != Some("main_bin")
-                    && e.get_prop("kdenlive:audio_track").as_deref() != Some("1")
-            })
-            .filter_map(|e| e.attr("id").map(String::from))
+            .filter(|e| e.name == "playlist")
+            .filter_map(|e| e.attr("id"))
+            .filter(|&id| id != "main_bin" && !self.is_track_audio(id))
+            .map(String::from)
             .collect();
         let mut max_dur = 0.0f64;
         for id in pl_ids {
@@ -510,9 +1220,123 @@ impl MltProject {
     pub fn track_tractor_index(&self, playlist_id: &str) -> Option<usize> {
         let tr_idx = self.main_tractor_index()?;
         let XmlNode::Element(tr) = self.root.children.get(tr_idx)? else { return None; };
-        tr.child_elements()
+        if let Some(pos) = tr
+            .child_elements()
             .filter(|e| e.name == "track")
             .position(|t| t.attr("producer") == Some(playlist_id))
+        {
+            return Some(pos);
+        }
+        let st_id = self.find_sub_tractor_for_playlist(playlist_id)?.attr("id")?;
+        tr.child_elements()
+            .filter(|e| e.name == "track")
+            .position(|t| t.attr("producer") == Some(st_id))
+    }
+
+    /// Scopes any overlapping `qtblend` transition on `b_idx` (including `always_active="1"`,
+    /// GUI `a_track="0"`, or previously split `_post_` segments) out of `[tr_in_f..=tr_out_f]`
+    /// so that `luma` cross-transitions (including 2nd+ transitions and GUI projects) render visibly.
+    pub fn scope_auto_blend_around(&mut self, a_idx: usize, b_idx: usize, tr_in_f: u64, tr_out_f: u64) -> AppResult<()> {
+        let fps = self.fps();
+        let tr_idx = self
+            .main_tractor_index()
+            .ok_or_else(|| AppError::xml("Tractor principal não encontrado"))?;
+        let a_str = a_idx.to_string();
+        let b_str = b_idx.to_string();
+        if let Some(XmlNode::Element(tr)) = self.root.children.get_mut(tr_idx) {
+            let mut to_split: Vec<XmlElement> = Vec::new();
+            tr.children.retain(|node| {
+                if let XmlNode::Element(el) = node {
+                    let is_qtblend_on_b = el.name == "transition"
+                        && el.get_prop("mlt_service").as_deref() == Some("qtblend")
+                        && el.get_prop("b_track").as_deref() == Some(b_str.as_str())
+                        && matches!(el.get_prop("a_track").as_deref(), Some(x) if x == a_str || x == "0");
+                    if is_qtblend_on_b {
+                        let is_always = el.get_prop("always_active").as_deref() == Some("1");
+                        let is_open = el.get_prop("kdenlive:open_ended").as_deref() == Some("1");
+                        let seg_in = if is_always {
+                            0
+                        } else {
+                            el.attr("in").map(|s| parse_xml_frame(s, fps)).unwrap_or(0)
+                        };
+                        let seg_out = if is_always || is_open {
+                            u64::MAX
+                        } else {
+                            el.attr("out").map(|s| parse_xml_frame(s, fps)).unwrap_or(u64::MAX)
+                        };
+                        let overlaps = seg_in <= tr_out_f && seg_out >= tr_in_f;
+                        if overlaps {
+                            to_split.push(el.clone());
+                            return false;
+                        }
+                    }
+                }
+                true
+            });
+
+            for tpl in to_split {
+                let is_always = tpl.get_prop("always_active").as_deref() == Some("1");
+                let is_open = is_always || tpl.get_prop("kdenlive:open_ended").as_deref() == Some("1");
+                let seg_in = if is_always {
+                    0
+                } else {
+                    tpl.attr("in").map(|s| parse_xml_frame(s, fps)).unwrap_or(0)
+                };
+                let seg_out = if is_open {
+                    u64::MAX
+                } else {
+                    tpl.attr("out").map(|s| parse_xml_frame(s, fps)).unwrap_or(u64::MAX)
+                };
+                let orig_a = tpl.get_prop("a_track").unwrap_or_else(|| a_str.clone());
+                let comp = tpl.get_prop("compositing").unwrap_or_else(|| "0".to_string());
+                let make_scoped = |id: String, in_f: u64, out_f: u64, open_ended: bool| {
+                    let mut seg = XmlElement::with_attrs(
+                        "transition",
+                        vec![
+                            ("id", id),
+                            ("in", in_f.to_string()),
+                            ("out", out_f.to_string()),
+                        ],
+                    );
+                    seg.set_prop("a_track", orig_a.clone());
+                    seg.set_prop("b_track", b_str.clone());
+                    seg.set_prop("mlt_service", "qtblend");
+                    seg.set_prop("compositing", comp.clone());
+                    seg.set_prop("distort", "0");
+                    seg.set_prop("rotate_center", "0");
+                    seg.set_prop("internal_added", "237");
+                    if open_ended {
+                        seg.set_prop("kdenlive:open_ended", "1");
+                    }
+                    seg
+                };
+                if tr_in_f > seg_in {
+                    tr.push_child(make_scoped(
+                        format!("auto_blend_{b_idx}_pre_{}", &Uuid::new_v4().simple().to_string()[..6]),
+                        seg_in,
+                        tr_in_f - 1,
+                        false,
+                    ));
+                }
+                let after_in = tr_out_f.saturating_add(1);
+                if is_open {
+                    tr.push_child(make_scoped(
+                        format!("auto_blend_{b_idx}_post_{}", &Uuid::new_v4().simple().to_string()[..6]),
+                        after_in,
+                        after_in.max(9_999_999),
+                        true,
+                    ));
+                } else if after_in <= seg_out {
+                    tr.push_child(make_scoped(
+                        format!("auto_blend_{b_idx}_post_{}", &Uuid::new_v4().simple().to_string()[..6]),
+                        after_in,
+                        seg_out,
+                        false,
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn set_track_blend_mode(&mut self, b_playlist_id: &str, a_playlist_id: Option<&str>, compositing: i32) -> AppResult<(usize, usize)> {
@@ -601,6 +1425,759 @@ impl MltProject {
             .find(|e| (e.name == "producer" || e.name == "chain") && e.attr("id") == Some(id))
     }
 
+    pub fn find_producer_mut(&mut self, id: &str) -> Option<&mut XmlElement> {
+        self.root
+            .child_elements_mut()
+            .find(|e| (e.name == "producer" || e.name == "chain") && e.attr("id") == Some(id))
+    }
+
+    pub fn update_filter(
+        &mut self,
+        playlist_id: &str,
+        entry_idx: Option<usize>,
+        filter_id: Option<&str>,
+        mlt_service: Option<&str>,
+        params: Option<&serde_json::Map<String, Value>>,
+        in_frame: Option<Option<u64>>,
+        out_frame: Option<Option<u64>>,
+    ) -> AppResult<(String, String)> {
+        let pl = self.playlist_mut(playlist_id)?;
+        let target_children: &mut Vec<XmlNode> = if let Some(idx) = entry_idx {
+            let indices = pl.playlist_item_indices();
+            let &raw_idx = indices.get(idx).ok_or_else(|| {
+                AppError::invalid_arg(format!("entry_index {idx} fora do intervalo."))
+            })?;
+            match pl.children.get_mut(raw_idx) {
+                Some(XmlNode::Element(el)) if el.name == "entry" => &mut el.children,
+                _ => return Err(AppError::invalid_arg(format!("entry_index {idx} não é um clipe ('entry')."))),
+            }
+        } else {
+            &mut pl.children
+        };
+
+        let target_filter = target_children
+            .iter_mut()
+            .filter_map(|n| match n {
+                XmlNode::Element(el) if el.name == "filter" => Some(el),
+                _ => None,
+            })
+            .find(|el| {
+                if let Some(fid) = filter_id {
+                    if el.attr("id") != Some(fid) {
+                        return false;
+                    }
+                }
+                if let Some(svc) = mlt_service {
+                    if el.get_prop("mlt_service").as_deref() != Some(svc) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .ok_or_else(|| AppError::not_found("Filtro não encontrado para atualização."))?;
+
+        if let Some(map) = params {
+            for (k, v) in map {
+                let s = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                target_filter.set_prop(k.as_str(), s);
+            }
+        }
+        if let Some(opt_in) = in_frame {
+            match opt_in {
+                Some(f) => target_filter.set_attr("in", f.to_string()),
+                None => target_filter.remove_attr("in"),
+            }
+        }
+        if let Some(opt_out) = out_frame {
+            match opt_out {
+                Some(f) => target_filter.set_attr("out", f.to_string()),
+                None => target_filter.remove_attr("out"),
+            }
+        }
+        let fid = target_filter.attr("id").unwrap_or("").to_string();
+        let svc = target_filter.get_prop("mlt_service").unwrap_or_default();
+        Ok((fid, svc))
+    }
+
+    pub fn remove_transition(
+        &mut self,
+        transition_id: Option<&str>,
+        mlt_service: Option<&str>,
+        a_track: Option<usize>,
+        b_track: Option<usize>,
+        include_internal: bool,
+    ) -> AppResult<usize> {
+        let tr_idx = self
+            .main_tractor_index()
+            .ok_or_else(|| AppError::xml("Tractor principal não encontrado"))?;
+        let Some(XmlNode::Element(tr)) = self.root.children.get_mut(tr_idx) else {
+            return Err(AppError::xml("Tractor principal inválido"));
+        };
+        let a_str = a_track.map(|v| v.to_string());
+        let b_str = b_track.map(|v| v.to_string());
+        let before = tr.children.len();
+        tr.children.retain(|node| {
+            let XmlNode::Element(el) = node else { return true; };
+            if el.name != "transition" {
+                return true;
+            }
+            if !include_internal && transition_id.is_none() && el.get_prop("internal_added").as_deref() == Some("237") {
+                return true;
+            }
+            if let Some(tid) = transition_id {
+                if el.attr("id") != Some(tid) {
+                    return true;
+                }
+            }
+            if let Some(svc) = mlt_service {
+                if el.get_prop("mlt_service").as_deref() != Some(svc) {
+                    return true;
+                }
+            }
+            if let Some(ref a) = a_str {
+                if el.get_prop("a_track").as_deref() != Some(a.as_str()) {
+                    return true;
+                }
+            }
+            if let Some(ref b) = b_str {
+                if el.get_prop("b_track").as_deref() != Some(b.as_str()) {
+                    return true;
+                }
+            }
+            false
+        });
+        Ok(before - tr.children.len())
+    }
+
+    pub fn remove_marker(
+        &mut self,
+        index: Option<usize>,
+        comment: Option<&str>,
+        time_s: Option<f64>,
+        clear_all: bool,
+    ) -> AppResult<usize> {
+        let fps = self.fps();
+        let bin = self
+            .root
+            .child_elements_mut()
+            .find(|e| e.name == "playlist" && e.attr("id") == Some("main_bin"))
+            .ok_or_else(|| AppError::xml("Playlist main_bin não encontrada"))?;
+        let existing = bin
+            .get_prop("kdenlive:docproperties.guides")
+            .unwrap_or_else(|| "[]".to_string());
+        let mut guides: Vec<Value> = serde_json::from_str(&existing).unwrap_or_default();
+        let before = guides.len();
+
+        if clear_all {
+            guides.clear();
+        } else if let Some(idx) = index {
+            if idx >= guides.len() {
+                return Err(AppError::invalid_arg(format!(
+                    "marker index {idx} fora do intervalo (0..{}).",
+                    guides.len().saturating_sub(1)
+                )));
+            }
+            guides.remove(idx);
+        } else {
+            let needle = comment.map(|c| c.trim().to_lowercase());
+            guides.retain(|g| {
+                let mut matches = true;
+                if let Some(ref c) = needle {
+                    let gc = g
+                        .get("comment")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_lowercase();
+                    if !gc.contains(c.as_str()) {
+                        matches = false;
+                    }
+                }
+                if let Some(ts) = time_s {
+                    let pos_f = g.get("pos").and_then(Value::as_u64).unwrap_or(0);
+                    let g_s = frames_to_seconds(pos_f, fps);
+                    if (g_s - ts).abs() > 0.15 {
+                        matches = false;
+                    }
+                }
+                !matches
+            });
+        }
+
+        let removed = before - guides.len();
+        bin.set_prop("kdenlive:docproperties.guides", serde_json::to_string(&guides)?);
+        Ok(removed)
+    }
+
+    pub fn remove_track(&mut self, playlist_id: &str) -> AppResult<(usize, usize)> {
+        if playlist_id == "main_bin" {
+            return Err(AppError::invalid_arg("Não é permitido remover a playlist main_bin."));
+        }
+        if self
+            .root
+            .find_child_with_attr("playlist", "id", playlist_id)
+            .is_none()
+        {
+            return Err(AppError::not_found(format!("Playlist '{playlist_id}' não encontrada.")));
+        }
+        let is_audio = self.is_track_audio(playlist_id);
+        if !is_audio {
+            let video_count = self
+                .root
+                .child_elements()
+                .filter(|e| e.name == "playlist")
+                .filter_map(|e| e.attr("id"))
+                .filter(|&id| {
+                    id != "main_bin"
+                        && !self.is_internal_secondary_playlist(id)
+                        && !self.is_track_audio(id)
+                })
+                .count();
+            if video_count <= 1 {
+                return Err(AppError::invalid_arg("Não é permitido remover a última faixa de vídeo do projeto."));
+            }
+        }
+
+        let removed_tractor_idx = self
+            .track_tractor_index(playlist_id)
+            .ok_or_else(|| AppError::not_found(format!("Faixa '{playlist_id}' não está conectada ao tractor.")))?;
+
+        let sub_tractor_info: Option<(String, Vec<String>)> =
+            self.find_sub_tractor_for_playlist(playlist_id).map(|st| {
+                let st_id = st.attr("id").unwrap_or("").to_string();
+                let child_pls: Vec<String> = st
+                    .child_elements()
+                    .filter(|e| e.name == "track")
+                    .filter_map(|t| t.attr("producer").map(String::from))
+                    .collect();
+                (st_id, child_pls)
+            });
+
+        let tr_idx = self
+            .main_tractor_index()
+            .ok_or_else(|| AppError::xml("Tractor principal não encontrado"))?;
+        let mut removed_transitions = 0usize;
+
+        if let Some(XmlNode::Element(tr)) = self.root.children.get_mut(tr_idx) {
+            // Remove the matching <track> element
+            let mut seen_tracks = 0usize;
+            tr.children.retain(|node| {
+                if let XmlNode::Element(el) = node {
+                    if el.name == "track" {
+                        let keep = seen_tracks != removed_tractor_idx;
+                        seen_tracks += 1;
+                        return keep;
+                    }
+                }
+                true
+            });
+
+            // Remove transitions referencing the removed track and decrement indices > removed_tractor_idx
+            tr.children.retain_mut(|node| {
+                let XmlNode::Element(el) = node else { return true; };
+                if el.name != "transition" {
+                    return true;
+                }
+                let a_val = el.get_prop("a_track").and_then(|s| s.parse::<usize>().ok());
+                let b_val = el.get_prop("b_track").and_then(|s| s.parse::<usize>().ok());
+                if a_val == Some(removed_tractor_idx) || b_val == Some(removed_tractor_idx) {
+                    removed_transitions += 1;
+                    return false;
+                }
+                if let Some(a) = a_val {
+                    if a > removed_tractor_idx {
+                        el.set_prop("a_track", (a - 1).to_string());
+                    }
+                }
+                if let Some(b) = b_val {
+                    if b > removed_tractor_idx {
+                        el.set_prop("b_track", (b - 1).to_string());
+                    }
+                }
+                true
+            });
+        }
+
+        // Remove the sub-tractor (if any) and its playlists, or the standalone playlist
+        if let Some((st_id, child_pls)) = sub_tractor_info {
+            let pl_set: HashSet<String> = child_pls.into_iter().collect();
+            self.root.children.retain(|node| {
+                if let XmlNode::Element(el) = node {
+                    if el.name == "tractor" && el.attr("id") == Some(st_id.as_str()) {
+                        return false;
+                    }
+                    if el.name == "playlist" {
+                        if let Some(id) = el.attr("id") {
+                            if id == playlist_id || pl_set.contains(id) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            });
+        } else {
+            self.root.children.retain(|node| {
+                !matches!(node, XmlNode::Element(el) if el.name == "playlist" && el.attr("id") == Some(playlist_id))
+            });
+        }
+
+        // Re-anchor auto_blend (qtblend) and auto_mix (mix) on remaining tracks if removing a base
+        // video or base audio track invalidated downstream composition/mixing transitions.
+        let mut black_idx: Option<usize> = None;
+        let mut video_indices: Vec<usize> = Vec::new();
+        let mut audio_indices: Vec<usize> = Vec::new();
+        if let Some(tr_idx_now) = self.main_tractor_index() {
+            if let Some(XmlNode::Element(tr)) = self.root.children.get(tr_idx_now) {
+                for (i, t) in tr.child_elements().filter(|e| e.name == "track").enumerate() {
+                    let Some(prod) = t.attr("producer") else { continue; };
+                    if prod == "black_track" {
+                        black_idx = Some(i);
+                        continue;
+                    }
+                    if prod == "main_bin" {
+                        continue;
+                    }
+                    let primary = self
+                        .primary_playlist_of_tractor(prod)
+                        .unwrap_or_else(|| prod.to_string());
+                    if self.is_track_audio(&primary) {
+                        audio_indices.push(i);
+                    } else {
+                        video_indices.push(i);
+                    }
+                }
+            }
+        }
+
+        if let Some(tr_idx_now) = self.main_tractor_index() {
+            if let Some(XmlNode::Element(tr)) = self.root.children.get_mut(tr_idx_now) {
+                let mut existing_ids: HashSet<String> = tr
+                    .child_elements()
+                    .filter(|e| e.name == "transition")
+                    .filter_map(|e| e.attr("id").map(String::from))
+                    .collect();
+
+                if let Some(&first_v) = video_indices.first() {
+                    let base_v = black_idx.unwrap_or(first_v);
+                    for &v_idx in &video_indices {
+                        if black_idx.is_none() && v_idx == first_v {
+                            continue;
+                        }
+                        if v_idx <= base_v {
+                            continue;
+                        }
+                        let v_str = v_idx.to_string();
+                        let has_blend = tr.child_elements().any(|e| {
+                            e.name == "transition"
+                                && e.get_prop("mlt_service").as_deref() == Some("qtblend")
+                                && e.get_prop("b_track").as_deref() == Some(v_str.as_str())
+                        });
+                        if !has_blend {
+                            let mut tid = format!("auto_blend_{v_idx}");
+                            let mut n = 2usize;
+                            while existing_ids.contains(&tid) {
+                                tid = format!("auto_blend_{v_idx}_{n}");
+                                n += 1;
+                            }
+                            existing_ids.insert(tid.clone());
+                            let mut blend = XmlElement::with_attrs("transition", vec![("id", tid)]);
+                            blend.set_prop("a_track", base_v.to_string());
+                            blend.set_prop("b_track", v_str);
+                            blend.set_prop("mlt_service", "qtblend");
+                            blend.set_prop("always_active", "1");
+                            blend.set_prop("compositing", "0");
+                            blend.set_prop("distort", "0");
+                            blend.set_prop("rotate_center", "0");
+                            blend.set_prop("internal_added", "237");
+                            tr.push_child(blend);
+                        }
+                    }
+                }
+
+                if let Some(&first_a) = audio_indices.first() {
+                    let base_a = black_idx.unwrap_or(first_a);
+                    for &a_idx in &audio_indices {
+                        if black_idx.is_none() && a_idx == first_a {
+                            continue;
+                        }
+                        if a_idx <= base_a {
+                            continue;
+                        }
+                        let a_str = a_idx.to_string();
+                        let has_mix = tr.child_elements().any(|e| {
+                            e.name == "transition"
+                                && e.get_prop("mlt_service").as_deref() == Some("mix")
+                                && e.get_prop("b_track").as_deref() == Some(a_str.as_str())
+                        });
+                        if !has_mix {
+                            let mut tid = format!("auto_mix_{a_idx}");
+                            let mut n = 2usize;
+                            while existing_ids.contains(&tid) {
+                                tid = format!("auto_mix_{a_idx}_{n}");
+                                n += 1;
+                            }
+                            existing_ids.insert(tid.clone());
+                            let mut mix = XmlElement::with_attrs("transition", vec![("id", tid)]);
+                            mix.set_prop("a_track", base_a.to_string());
+                            mix.set_prop("b_track", a_str);
+                            mix.set_prop("mlt_service", "mix");
+                            mix.set_prop("always_active", "1");
+                            mix.set_prop("sum", "1");
+                            mix.set_prop("internal_added", "237");
+                            tr.push_child(mix);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok((removed_tractor_idx, removed_transitions))
+    }
+
+    pub fn set_track_state(
+        &mut self,
+        playlist_id: &str,
+        new_name: Option<&str>,
+        muted: Option<bool>,
+        hidden: Option<bool>,
+        locked: Option<bool>,
+    ) -> AppResult<Value> {
+        let is_audio = self.is_track_audio(playlist_id);
+        let st_idx_opt = self.find_sub_tractor_index_for_playlist(playlist_id);
+        let target_track_pos = self.track_tractor_index(playlist_id);
+
+        {
+            let pl = self.playlist_mut(playlist_id)?;
+            if let Some(name) = new_name {
+                pl.set_prop("kdenlive:track_name", name);
+            }
+            if let Some(lock) = locked {
+                pl.set_prop("kdenlive:locked_track", if lock { "1" } else { "0" });
+            }
+        }
+
+        let mut tractor_id: Option<String> = None;
+        if let Some(st_idx) = st_idx_opt {
+            if let Some(XmlNode::Element(st)) = self.root.children.get_mut(st_idx) {
+                tractor_id = st.attr("id").map(String::from);
+                if let Some(name) = new_name {
+                    st.set_prop("kdenlive:track_name", name);
+                }
+                if let Some(lock) = locked {
+                    st.set_prop("kdenlive:locked_track", if lock { "1" } else { "0" });
+                }
+            }
+        }
+
+        let mut final_hide = String::new();
+        if let (Some(tr_idx), Some(pos)) = (self.main_tractor_index(), target_track_pos) {
+            if let Some(XmlNode::Element(tr)) = self.root.children.get_mut(tr_idx) {
+                if let Some(track_el) = tr
+                    .child_elements_mut()
+                    .filter(|e| e.name == "track")
+                    .nth(pos)
+                {
+                    let cur_hide = track_el.attr("hide").unwrap_or(if is_audio { "video" } else { "audio" });
+                    let mut hide_audio = matches!(cur_hide, "audio" | "both");
+                    let mut hide_video = matches!(cur_hide, "video" | "both");
+                    if let Some(m) = muted {
+                        hide_audio = m || !is_audio;
+                    }
+                    if let Some(h) = hidden {
+                        hide_video = h || is_audio;
+                    }
+                    final_hide = match (hide_video, hide_audio) {
+                        (true, true) => "both",
+                        (true, false) => "video",
+                        (false, true) => "audio",
+                        (false, false) => "none",
+                    }
+                    .to_string();
+                    if final_hide == "none" {
+                        track_el.remove_attr("hide");
+                    } else {
+                        track_el.set_attr("hide", final_hide.clone());
+                    }
+                }
+            }
+        }
+
+        let pl = self
+            .root
+            .find_child_with_attr("playlist", "id", playlist_id)
+            .ok_or_else(|| AppError::not_found(format!("Playlist '{playlist_id}' não encontrada.")))?;
+        let is_locked = pl.get_prop("kdenlive:locked_track").as_deref() == Some("1")
+            || self
+                .find_sub_tractor_for_playlist(playlist_id)
+                .and_then(|st| st.get_prop("kdenlive:locked_track"))
+                .as_deref()
+                == Some("1");
+        Ok(json!({
+            "status": "track_state_updated",
+            "track_id": playlist_id,
+            "tractor_id": tractor_id,
+            "name": self.track_display_name(playlist_id),
+            "is_audio": is_audio,
+            "hide": final_hide,
+            "muted": matches!(final_hide.as_str(), "audio" | "both"),
+            "hidden": matches!(final_hide.as_str(), "video" | "both"),
+            "locked": is_locked,
+        }))
+    }
+
+    pub fn validate(&self, installed_filters: Option<&HashSet<String>>) -> Value {
+        let fps = self.fps();
+        let mut errors: Vec<Value> = Vec::new();
+        let mut warnings: Vec<Value> = Vec::new();
+
+        let producer_ids = self.producer_ids();
+        let mut playlist_ids: HashSet<String> = HashSet::new();
+        let mut tractor_ids: HashSet<String> = HashSet::new();
+        for el in self.root.child_elements() {
+            if el.name == "playlist" {
+                if let Some(id) = el.attr("id") {
+                    playlist_ids.insert(id.to_string());
+                }
+            } else if el.name == "tractor" {
+                if let Some(id) = el.attr("id") {
+                    tractor_ids.insert(id.to_string());
+                }
+            }
+        }
+
+        // 1. Check producers for missing media files (resolving relative paths & ignoring generative services)
+        for el in self.root.child_elements() {
+            if el.name == "producer" || el.name == "chain" {
+                let id = el.attr("id").unwrap_or("");
+                if id == "black_track" {
+                    continue;
+                }
+                let resource = el.get_prop("resource").unwrap_or_default();
+                let service = el.get_prop("mlt_service").unwrap_or_default();
+                if is_generative_service(&service) || resource.trim().is_empty() {
+                    continue;
+                }
+                let resolved = self.resolve_resource_path(&resource);
+                if !resolved.is_empty() && !Path::new(&resolved).is_file() {
+                    errors.push(json!({
+                        "code": "missing_media",
+                        "producer_id": id,
+                        "resource": resolved,
+                        "raw_resource": resource,
+                        "message": format!("Arquivo de mídia não encontrado no disco: {resolved}"),
+                    }));
+                }
+            }
+        }
+
+        // Helper to validate filter elements
+        let check_filter = |scope: &str,
+                            flt: &XmlElement,
+                            errors: &mut Vec<Value>,
+                            warnings: &mut Vec<Value>| {
+            let fid = flt.attr("id").unwrap_or("");
+            let svc = flt.get_prop("mlt_service").unwrap_or_default();
+            if svc.is_empty() {
+                errors.push(json!({
+                    "code": "filter_missing_service",
+                    "scope": scope,
+                    "filter_id": fid,
+                    "message": "Filtro sem propriedade mlt_service.",
+                }));
+            } else {
+                if svc == "avfilter.loudnorm" {
+                    warnings.push(json!({
+                        "code": "unsafe_loudnorm",
+                        "scope": scope,
+                        "filter_id": fid,
+                        "message": "avfilter.loudnorm pode falhar no melt 7.43; prefira kdenlive_normalize_audio.",
+                    }));
+                }
+                if svc.eq_ignore_ascii_case("frei0r.letterb0xed") {
+                    warnings.push(json!({
+                        "code": "letterbox_filter",
+                        "scope": scope,
+                        "filter_id": fid,
+                        "message": "Filtro frei0r.letterb0xed adiciona bordas pretas; verifique se foi solicitado.",
+                    }));
+                }
+                if let Some(catalog) = installed_filters {
+                    if !catalog.contains(&svc) {
+                        errors.push(json!({
+                            "code": "unknown_filter_service",
+                            "scope": scope,
+                            "filter_id": fid,
+                            "mlt_service": svc,
+                            "message": format!("Filtro '{svc}' não está instalado no melt local."),
+                        }));
+                    }
+                }
+            }
+            if let (Some(in_s), Some(out_s)) = (flt.attr("in"), flt.attr("out")) {
+                let in_f = parse_xml_frame(in_s, fps);
+                let out_f = parse_xml_frame(out_s, fps);
+                if out_f < in_f {
+                    errors.push(json!({
+                        "code": "invalid_filter_range",
+                        "scope": scope,
+                        "filter_id": fid,
+                        "message": format!("Filtro com out ({out_f}) menor que in ({in_f})."),
+                    }));
+                }
+            }
+        };
+
+        // 2. Check playlists, entries and filters
+        let mut total_entries = 0usize;
+        for pl in self.root.child_elements() {
+            if pl.name != "playlist" {
+                continue;
+            }
+            let pl_id = pl.attr("id").unwrap_or("");
+            if pl_id == "main_bin" {
+                continue;
+            }
+            for child in pl.child_elements() {
+                match child.name.as_str() {
+                    "entry" => {
+                        total_entries += 1;
+                        let pid = child.attr("producer").unwrap_or("");
+                        if !producer_ids.contains(pid) {
+                            errors.push(json!({
+                                "code": "broken_producer_ref",
+                                "track": pl_id,
+                                "producer_id": pid,
+                                "message": format!("Clipe em '{pl_id}' referencia producer inexistente '{pid}'."),
+                            }));
+                        }
+                        if let (Some(in_s), Some(out_s)) = (child.attr("in"), child.attr("out")) {
+                            let in_f = parse_xml_frame(in_s, fps);
+                            let out_f = parse_xml_frame(out_s, fps);
+                            if out_f < in_f {
+                                errors.push(json!({
+                                    "code": "invalid_clip_range",
+                                    "track": pl_id,
+                                    "producer_id": pid,
+                                    "message": format!("Clipe com out ({out_f}) menor que in ({in_f})."),
+                                }));
+                            }
+                        }
+                        let scope = format!("{pl_id}:{pid}");
+                        for flt in child.child_elements().filter(|e| e.name == "filter") {
+                            check_filter(&scope, flt, &mut errors, &mut warnings);
+                        }
+                    }
+                    "filter" => check_filter(pl_id, child, &mut errors, &mut warnings),
+                    _ => {}
+                }
+            }
+        }
+
+        if total_entries == 0 {
+            warnings.push(json!({
+                "code": "empty_timeline",
+                "message": "A timeline não possui nenhum clipe.",
+            }));
+        }
+
+        // 2b. Check sub-tractors (Kdenlive GUI multi-tractor tracks)
+        for st in self.sub_tractors() {
+            let st_id = st.attr("id").unwrap_or("");
+            for (i, t) in st.child_elements().filter(|e| e.name == "track").enumerate() {
+                let prod = t.attr("producer").unwrap_or("");
+                if prod != "black_track"
+                    && !playlist_ids.contains(prod)
+                    && !producer_ids.contains(prod)
+                    && !tractor_ids.contains(prod)
+                {
+                    errors.push(json!({
+                        "code": "broken_track_ref",
+                        "tractor_id": st_id,
+                        "tractor_index": i,
+                        "producer": prod,
+                        "message": format!("Track #{i} do sub-tractor '{st_id}' aponta para producer/playlist inexistente '{prod}'."),
+                    }));
+                }
+            }
+            for flt in st.child_elements().filter(|e| e.name == "filter") {
+                if flt.get_prop("internal_added").as_deref() == Some("237") {
+                    continue;
+                }
+                check_filter(st_id, flt, &mut errors, &mut warnings);
+            }
+        }
+
+        // 3. Check main_tractor tracks & transitions
+        if let Some(tr_idx) = self.main_tractor_index() {
+            if let Some(XmlNode::Element(tr)) = self.root.children.get(tr_idx) {
+                let tracks: Vec<&XmlElement> = tr.child_elements().filter(|e| e.name == "track").collect();
+                let track_count = tracks.len();
+                for (i, t) in tracks.iter().enumerate() {
+                    let prod = t.attr("producer").unwrap_or("");
+                    if prod != "black_track"
+                        && !playlist_ids.contains(prod)
+                        && !producer_ids.contains(prod)
+                        && !tractor_ids.contains(prod)
+                    {
+                        errors.push(json!({
+                            "code": "broken_track_ref",
+                            "tractor_index": i,
+                            "producer": prod,
+                            "message": format!("Track #{i} do tractor aponta para producer/playlist/tractor inexistente '{prod}'."),
+                        }));
+                    }
+                }
+                for trans in tr.child_elements().filter(|e| e.name == "transition") {
+                    let tid = trans.attr("id").unwrap_or("");
+                    for prop in ["a_track", "b_track"] {
+                        if let Some(v) = trans.get_prop(prop) {
+                            match v.parse::<usize>() {
+                                Ok(idx) if idx < track_count => {}
+                                _ => errors.push(json!({
+                                    "code": "transition_track_out_of_bounds",
+                                    "transition_id": tid,
+                                    "property": prop,
+                                    "value": v,
+                                    "track_count": track_count,
+                                    "message": format!("Transição '{tid}' referencia {prop}={v}, mas o tractor tem {track_count} faixas."),
+                                })),
+                            }
+                        }
+                    }
+                    if let (Some(in_s), Some(out_s)) = (trans.attr("in"), trans.attr("out")) {
+                        let in_f = parse_xml_frame(in_s, fps);
+                        let out_f = parse_xml_frame(out_s, fps);
+                        if out_f < in_f {
+                            errors.push(json!({
+                                "code": "invalid_transition_range",
+                                "transition_id": tid,
+                                "message": format!("Transição '{tid}' com out ({out_f}) menor que in ({in_f})."),
+                            }));
+                        }
+                    }
+                }
+            }
+        } else {
+            errors.push(json!({
+                "code": "missing_main_tractor",
+                "message": "Nenhum elemento <tractor> encontrado no projeto.",
+            }));
+        }
+
+        json!({
+            "project_path": norm_path(&self.path),
+            "valid": errors.is_empty(),
+            "error_count": errors.len(),
+            "warning_count": warnings.len(),
+            "errors": errors,
+            "warnings": warnings,
+            "duration_s": (self.total_duration_seconds() * 1000.0).round() / 1000.0,
+        })
+    }
+
     pub fn next_producer_id(&self, prefix: &str) -> String {
         let ids = self.producer_ids();
         let mut idx = 1usize;
@@ -614,13 +2191,25 @@ impl MltProject {
     }
 
     pub fn find_producer_by_resource(&self, resource: &str) -> Option<(String, f64)> {
-        let fps = self.fps();
+        let needle = canonical_resource_key(resource);
+        let needle_is_timewarp = split_timewarp_resource(resource).0.is_some();
         for el in self.root.child_elements() {
             if el.name == "producer" || el.name == "chain" {
-                if el.get_prop("resource").as_deref() == Some(resource) {
+                let Some(prop_res) = el.get_prop("resource") else { continue; };
+                let prop_is_timewarp = el.get_prop("mlt_service").as_deref() == Some("timewarp")
+                    || split_timewarp_resource(&prop_res).0.is_some();
+                if canonical_resource_key(&prop_res) == needle {
                     let id = el.attr("id")?.to_string();
-                    let out_s = el.attr("out").map(|s| parse_xml_time(s, fps)).unwrap_or(0.0);
-                    return Some((id, out_s));
+                    let dur_s = self.producer_duration_seconds(el);
+                    return Some((id, dur_s));
+                }
+                if !needle_is_timewarp && !prop_is_timewarp {
+                    let resolved = self.resolve_resource_path(&prop_res);
+                    if !resolved.is_empty() && canonical_resource_key(&resolved) == needle {
+                        let id = el.attr("id")?.to_string();
+                        let dur_s = self.producer_duration_seconds(el);
+                        return Some((id, dur_s));
+                    }
                 }
             }
         }
@@ -659,16 +2248,39 @@ impl MltProject {
     pub fn resolve_track_id(&self, track: &str) -> AppResult<String> {
         let raw = track.trim();
         let lower = raw.to_lowercase();
-        let alias = match raw.to_uppercase().as_str() {
-            "A1" => Some("track_a1"),
-            "A2" => Some("track_a2"),
-            "A3" => Some("track_a3"),
-            "V1" => Some("track_v1"),
-            "V2" => Some("track_v2"),
-            "V3" => Some("track_v3"),
-            _ => None,
+        let upper = raw.to_uppercase();
+
+        let v_num: Option<usize> = upper
+            .strip_prefix('V')
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n >= 1);
+        let a_num: Option<usize> = upper
+            .strip_prefix('A')
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n >= 1);
+
+        let flat_alias: Option<String> = if let Some(n) = v_num {
+            Some(format!("track_v{n}"))
+        } else if let Some(n) = a_num {
+            Some(format!("track_a{n}"))
+        } else {
+            None
         };
 
+        // 1. Direct sub-tractor ID match (e.g. "tractor0" -> primary playlist "playlist0")
+        for st in self.sub_tractors() {
+            if let Some(st_id) = st.attr("id") {
+                if st_id.eq_ignore_ascii_case(raw) {
+                    if let Some(primary) = self.primary_playlist_of_tractor(st_id) {
+                        return Ok(primary);
+                    }
+                }
+            }
+        }
+
+        // 2. Exact playlist ID or MCP flat alias (track_v<n> / track_a<n>)
         for el in self.root.child_elements() {
             if el.name != "playlist" {
                 continue;
@@ -677,12 +2289,59 @@ impl MltProject {
             if id == "main_bin" {
                 continue;
             }
-            if id.eq_ignore_ascii_case(raw) || alias == Some(id) {
+            if id.eq_ignore_ascii_case(raw) || flat_alias.as_deref() == Some(id) {
                 return Ok(id.to_string());
             }
+        }
+
+        // 3. Match kdenlive:track_name on sub-tractors or playlists (ignoring empty secondary playlists)
+        for st in self.sub_tractors() {
+            if let Some(tname) = st.get_prop("kdenlive:track_name") {
+                if !tname.trim().is_empty() && tname.trim().to_lowercase() == lower {
+                    if let Some(st_id) = st.attr("id") {
+                        if let Some(primary) = self.primary_playlist_of_tractor(st_id) {
+                            return Ok(primary);
+                        }
+                    }
+                }
+            }
+        }
+        for el in self.root.child_elements() {
+            if el.name != "playlist" {
+                continue;
+            }
+            let Some(id) = el.attr("id") else { continue; };
+            if id == "main_bin" || self.is_internal_secondary_playlist(id) {
+                continue;
+            }
             if let Some(tname) = el.get_prop("kdenlive:track_name") {
-                if tname.to_lowercase() == lower {
+                if !tname.trim().is_empty() && tname.trim().to_lowercase() == lower {
                     return Ok(id.to_string());
+                }
+            }
+        }
+
+        // 4. Positional aliases V1/V2/... and A1/A2/... ordered by main_tractor (for Kdenlive GUI projects)
+        if v_num.is_some() || a_num.is_some() {
+            let ordered = self.ordered_primary_tracks();
+            if let Some(n) = v_num {
+                let video_tracks: Vec<&str> = ordered
+                    .iter()
+                    .filter(|(_, is_audio)| !*is_audio)
+                    .map(|(id, _)| id.as_str())
+                    .collect();
+                if let Some(&pl_id) = video_tracks.get(n - 1) {
+                    return Ok(pl_id.to_string());
+                }
+            }
+            if let Some(n) = a_num {
+                let audio_tracks: Vec<&str> = ordered
+                    .iter()
+                    .filter(|(_, is_audio)| *is_audio)
+                    .map(|(id, _)| id.as_str())
+                    .collect();
+                if let Some(&pl_id) = audio_tracks.get(n - 1) {
+                    return Ok(pl_id.to_string());
                 }
             }
         }
@@ -690,11 +2349,16 @@ impl MltProject {
         let avail: Vec<String> = self
             .root
             .child_elements()
-            .filter(|e| e.name == "playlist" && e.attr("id") != Some("main_bin"))
-            .map(|e| {
-                let id = e.attr("id").unwrap_or("");
-                let name = e.get_prop("kdenlive:track_name").unwrap_or_default();
-                format!("{name} ({id})")
+            .filter(|e| e.name == "playlist")
+            .filter_map(|e| e.attr("id"))
+            .filter(|&id| id != "main_bin" && !self.is_internal_secondary_playlist(id))
+            .map(|id| {
+                let name = self.track_display_name(id);
+                if let Some(st_id) = self.find_sub_tractor_for_playlist(id).and_then(|st| st.attr("id")) {
+                    format!("{name} ({id} via {st_id})")
+                } else {
+                    format!("{name} ({id})")
+                }
             })
             .collect();
         Err(AppError::not_found(format!(
@@ -723,22 +2387,16 @@ impl MltProject {
                 }
                 "entry" => {
                     let in_s = child.attr("in").map(|s| parse_xml_time(s, fps)).unwrap_or(0.0);
-                    let out_s = if let Some(o) = child.attr("out") {
-                        parse_xml_time(o, fps)
+                    let out_excl_s = if let Some(o) = child.attr("out") {
+                        parse_xml_out_exclusive_s(o, fps)
                     } else if let Some(pid) = child.attr("producer") {
                         self.find_producer(pid)
-                            .and_then(|p| p.attr("out"))
-                            .map(|s| parse_xml_time(s, fps))
+                            .map(|p| self.producer_duration_seconds(p))
                             .unwrap_or(in_s)
                     } else {
                         in_s
                     };
-                    let inclusive_bonus = if child.attr("out").map(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).unwrap_or(false) {
-                        1.0 / fps.max(1.0)
-                    } else {
-                        0.0
-                    };
-                    total += (out_s - in_s + inclusive_bonus).max(0.0);
+                    total += (out_excl_s - in_s).max(0.0);
                 }
                 _ => {}
             }
@@ -770,10 +2428,49 @@ impl MltProject {
         let out_frame = total_frames.saturating_sub(1);
         let black_tc = seconds_to_tc(max_dur.max(0.04));
 
-        if let Some(tr_idx) = self.main_tractor_index() {
+        let main_idx = self.main_tractor_index();
+        // Keep sub-tractors' `out` aligned with their playlists so added clips aren't truncated
+        let sub_tractor_updates: Vec<(usize, u64)> = self
+            .root
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| {
+                if Some(i) == main_idx {
+                    return None;
+                }
+                let XmlNode::Element(st) = node else { return None; };
+                if st.name != "tractor" || st.attr("out").is_none() {
+                    return None;
+                }
+                let mut st_dur = 0.0f64;
+                for t in st.child_elements().filter(|e| e.name == "track") {
+                    if let Some(pid) = t.attr("producer") {
+                        st_dur = st_dur.max(self.playlist_duration(pid));
+                    }
+                }
+                let st_frames = seconds_to_frames(st_dur, fps);
+                Some((i, st_frames.saturating_sub(1)))
+            })
+            .collect();
+        for (i, st_out) in sub_tractor_updates {
+            if let Some(XmlNode::Element(st)) = self.root.children.get_mut(i) {
+                st.set_attr("out", st_out.to_string());
+            }
+        }
+
+        if let Some(tr_idx) = main_idx {
             if let Some(XmlNode::Element(tr)) = self.root.children.get_mut(tr_idx) {
                 tr.set_attr("in", "0");
                 tr.set_attr("out", out_frame.to_string());
+                for child in tr.child_elements_mut() {
+                    if child.name == "transition"
+                        && child.get_prop("kdenlive:open_ended").as_deref() == Some("1")
+                    {
+                        let in_f = child.attr("in").map(|s| parse_xml_frame(s, fps)).unwrap_or(0);
+                        child.set_attr("out", out_frame.max(in_f).to_string());
+                    }
+                }
             }
         }
         if let Some(black) = self
@@ -814,6 +2511,19 @@ impl MltProject {
             pl.set_prop("kdenlive:audio_track", "1");
         }
 
+        // Precompute first existing audio track index in main_tractor (even if muted with hide="both")
+        let existing_first_audio: Option<usize> = self.main_tractor_index().and_then(|ti| {
+            let XmlNode::Element(tr) = self.root.children.get(ti)? else { return None; };
+            tr.child_elements()
+                .filter(|e| e.name == "track")
+                .enumerate()
+                .find_map(|(i, t)| {
+                    let prod = t.attr("producer")?;
+                    let pl_id = self.primary_playlist_of_tractor(prod).unwrap_or_else(|| prod.to_string());
+                    if self.is_track_audio(&pl_id) { Some(i) } else { None }
+                })
+        });
+
         let tr_idx = self.main_tractor_index().ok_or_else(|| AppError::xml("Tractor principal não encontrado"))?;
         self.root.children.insert(tr_idx, XmlNode::Element(pl));
 
@@ -835,7 +2545,7 @@ impl MltProject {
                 )),
             );
             if is_audio {
-                let first_audio = tr.child_elements().filter(|e| e.name == "track").position(|t| t.attr("hide") == Some("video")).unwrap_or(track_count);
+                let first_audio = existing_first_audio.unwrap_or(track_count);
                 if first_audio != track_count {
                     let mut auto_tr = XmlElement::with_attrs("transition", vec![("id", format!("auto_mix_{track_count}"))]);
                     auto_tr.set_prop("a_track", first_audio.to_string());
@@ -888,8 +2598,109 @@ impl MltProject {
         Ok(marker)
     }
 
-    pub fn inspect_json(&self) -> Value {
+    pub fn export_chapters(&self, format: &str) -> Value {
         let fps = self.fps();
+        let total_dur_s = self.total_duration_seconds();
+        let guides: Vec<Value> = self
+            .root
+            .find_child_with_attr("playlist", "id", "main_bin")
+            .and_then(|b| b.get_prop("kdenlive:docproperties.guides"))
+            .and_then(|g| serde_json::from_str(&g).ok())
+            .unwrap_or_default();
+
+        let mut parsed: Vec<(u64, f64, String, i64)> = guides
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let pos_f = g.get("pos").and_then(Value::as_u64).unwrap_or(0);
+                let time_s = frames_to_seconds(pos_f, fps);
+                let title = g
+                    .get("comment")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("Capítulo {}", i + 1));
+                let cat_type = g.get("type").and_then(Value::as_i64).unwrap_or(0);
+                (pos_f, time_s, title, cat_type)
+            })
+            .collect();
+        parsed.sort_by_key(|(pos_f, _, _, _)| *pos_f);
+
+        let max_chapter_s = parsed.last().map(|(_, t, _, _)| *t).unwrap_or(0.0);
+        let effective_total_s = total_dur_s.max(max_chapter_s);
+        let use_hours = effective_total_s >= 3600.0;
+
+        let mut chapters_json: Vec<Value> = Vec::with_capacity(parsed.len());
+        let mut yt_lines: Vec<String> = Vec::with_capacity(parsed.len());
+        let mut ffmeta = String::from(";FFMETADATA1\n");
+
+        for (i, (pos_f, start_s, title, cat_type)) in parsed.iter().enumerate() {
+            let end_s = if i + 1 < parsed.len() {
+                parsed[i + 1].1.max(*start_s)
+            } else {
+                effective_total_s.max(*start_s)
+            };
+            let yt_ts = format_youtube_ts(*start_s, use_hours);
+            yt_lines.push(format!("{yt_ts} {title}"));
+
+            let start_ms = (*start_s * 1000.0).round() as u64;
+            let end_ms = ((end_s * 1000.0).round() as u64).max(start_ms);
+            ffmeta.push_str("[CHAPTER]\n");
+            ffmeta.push_str("TIMEBASE=1/1000\n");
+            ffmeta.push_str(&format!("START={start_ms}\n"));
+            ffmeta.push_str(&format!("END={end_ms}\n"));
+            ffmeta.push_str(&format!("title={}\n", escape_ffmetadata_value(title)));
+
+            chapters_json.push(json!({
+                "index": i,
+                "title": title,
+                "start_s": (*start_s * 1000.0).round() / 1000.0,
+                "end_s": (end_s * 1000.0).round() / 1000.0,
+                "frame": pos_f,
+                "timestamp": yt_ts,
+                "type": cat_type,
+            }));
+        }
+
+        let fmt = format.trim().to_lowercase();
+        let (canonical_fmt, content) = match fmt.as_str() {
+            "ffmetadata" => ("ffmetadata", ffmeta),
+            "json" => (
+                "json",
+                serde_json::to_string_pretty(&chapters_json).unwrap_or_else(|_| "[]".to_string()),
+            ),
+            _ => ("youtube", yt_lines.join("\n")),
+        };
+
+        json!({
+            "project_path": norm_path(&self.path),
+            "format": canonical_fmt,
+            "chapter_count": chapters_json.len(),
+            "total_duration_s": (effective_total_s * 1000.0).round() / 1000.0,
+            "chapters": chapters_json,
+            "content": content,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub fn inspect_json(&self) -> Value {
+        self.inspect_json_filtered(false, None, true)
+    }
+
+    pub fn inspect_json_filtered(
+        &self,
+        summary_only: bool,
+        track_filter: Option<&str>,
+        include_entries: bool,
+    ) -> Value {
+        let fps = self.fps();
+        let omit_entries = summary_only || !include_entries;
+        let resolved_filter_id: Option<String> = track_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|tf| self.resolve_track_id(tf).unwrap_or_else(|_| tf.to_string()));
+
         let profile = self.root.find_child("profile").map(|p| {
             let mut m = serde_json::Map::new();
             for (k, v) in &p.attrs {
@@ -908,19 +2719,26 @@ impl MltProject {
                 }
                 let resource = el.get_prop("resource").unwrap_or_default();
                 let service = el.get_prop("mlt_service").unwrap_or_default();
-                let is_file = !resource.is_empty()
-                    && service != "qtext"
-                    && service != "color"
-                    && !resource.starts_with("timewarp:");
-                let exists = if is_file { Path::new(&resource).is_file() } else { true };
-                if is_file && !exists {
-                    missing_media.push(json!({ "id": id, "resource": resource }));
+                let is_file = !resource.trim().is_empty() && !is_generative_service(&service);
+                let resolved = if is_file {
+                    self.resolve_resource_path(&resource)
+                } else {
+                    String::new()
+                };
+                let exists = if is_file && !resolved.is_empty() {
+                    Path::new(&resolved).is_file()
+                } else {
+                    true
+                };
+                if is_file && !resolved.is_empty() && !exists {
+                    missing_media.push(json!({ "id": id, "resource": resolved }));
                 }
                 media_bin.push(json!({
                     "id": id,
                     "tag": el.name,
                     "name": el.get_prop("kdenlive:clipname").unwrap_or_default(),
                     "resource": resource,
+                    "resolved_resource": if is_file { Some(resolved) } else { None },
                     "mlt_service": service,
                     "in": el.attr("in"),
                     "out": el.attr("out"),
@@ -936,7 +2754,7 @@ impl MltProject {
                 continue;
             }
             let pl_id = pl.attr("id").unwrap_or("").to_string();
-            if pl_id == "main_bin" {
+            if pl_id == "main_bin" || self.is_internal_secondary_playlist(&pl_id) {
                 continue;
             }
             let mut entries = Vec::new();
@@ -947,67 +2765,86 @@ impl MltProject {
                     "blank" => {
                         let len_str = child.attr("length").unwrap_or("0");
                         let len_s = parse_xml_time(len_str, fps);
-                        entries.push(json!({
-                            "index": item_idx,
-                            "type": "blank",
-                            "start_s": (cursor * 1000.0).round() / 1000.0,
-                            "duration_s": (len_s * 1000.0).round() / 1000.0,
-                            "length": len_str,
-                        }));
+                        if !omit_entries {
+                            entries.push(json!({
+                                "index": item_idx,
+                                "type": "blank",
+                                "start_s": (cursor * 1000.0).round() / 1000.0,
+                                "duration_s": (len_s * 1000.0).round() / 1000.0,
+                                "length": len_str,
+                            }));
+                        }
                         cursor += len_s;
                         item_idx += 1;
                     }
                     "entry" => {
                         let prod_id = child.attr("producer").unwrap_or("").to_string();
                         let prod = self.find_producer(&prod_id);
+                        let (in_f, out_f) = self.entry_frame_range(child);
                         let in_s = child.attr("in").map(|s| parse_xml_time(s, fps)).unwrap_or(0.0);
-                        let out_s = child
+                        let out_excl_s = child
                             .attr("out")
-                            .map(|s| parse_xml_time(s, fps))
-                            .or_else(|| prod.and_then(|p| p.attr("out")).map(|s| parse_xml_time(s, fps)))
+                            .map(|s| parse_xml_out_exclusive_s(s, fps))
+                            .or_else(|| prod.map(|p| self.producer_duration_seconds(p)))
                             .unwrap_or(in_s);
-                        let is_int_out = child.attr("out").map(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).unwrap_or(false);
-                        let dur_s = (out_s - in_s + if is_int_out { 1.0 / fps.max(1.0) } else { 0.0 }).max(0.0);
-                        let filters: Vec<String> = child
-                            .child_elements()
-                            .filter(|e| e.name == "filter")
-                            .filter_map(|e| e.get_prop("mlt_service"))
-                            .collect();
-                        let filter_details: Vec<Value> = child
-                            .child_elements()
-                            .filter(|e| e.name == "filter")
-                            .map(|e| json!({
-                                "id": e.attr("id"),
-                                "service": e.get_prop("mlt_service"),
-                                "in": e.attr("in"),
-                                "out": e.attr("out"),
-                            }))
-                            .collect();
-                        entries.push(json!({
-                            "index": item_idx,
-                            "type": "entry",
-                            "producer": prod_id,
-                            "resource": prod.and_then(|p| p.get_prop("resource")).unwrap_or_default(),
-                            "start_s": (cursor * 1000.0).round() / 1000.0,
-                            "end_s": ((cursor + dur_s) * 1000.0).round() / 1000.0,
-                            "in_s": (in_s * 1000.0).round() / 1000.0,
-                            "out_s": (out_s * 1000.0).round() / 1000.0,
-                            "duration_s": (dur_s * 1000.0).round() / 1000.0,
-                            "filters": filters,
-                            "filter_details": filter_details,
-                        }));
+                        let dur_s = (out_excl_s - in_s).max(0.0);
+                        if !omit_entries {
+                            let filters: Vec<String> = child
+                                .child_elements()
+                                .filter(|e| e.name == "filter")
+                                .filter_map(|e| e.get_prop("mlt_service"))
+                                .collect();
+                            let filter_details: Vec<Value> = child
+                                .child_elements()
+                                .filter(|e| e.name == "filter")
+                                .map(|e| json!({
+                                    "id": e.attr("id"),
+                                    "service": e.get_prop("mlt_service"),
+                                    "in": e.attr("in"),
+                                    "out": e.attr("out"),
+                                }))
+                                .collect();
+                            entries.push(json!({
+                                "index": item_idx,
+                                "type": "entry",
+                                "producer": prod_id,
+                                "resource": prod.and_then(|p| p.get_prop("resource")).unwrap_or_default(),
+                                "start_s": (cursor * 1000.0).round() / 1000.0,
+                                "end_s": ((cursor + dur_s) * 1000.0).round() / 1000.0,
+                                "in_s": (in_s * 1000.0).round() / 1000.0,
+                                "out_s": (out_excl_s * 1000.0).round() / 1000.0,
+                                "in_frame": in_f,
+                                "out_frame": out_f,
+                                "duration_s": (dur_s * 1000.0).round() / 1000.0,
+                                "filters": filters,
+                                "filter_details": filter_details,
+                            }));
+                        }
                         cursor += dur_s;
                         item_idx += 1;
                     }
                     _ => {}
                 }
             }
-            let track_filters: Vec<String> = pl
+            max_dur = max_dur.max(cursor);
+
+            if let Some(ref wanted_id) = resolved_filter_id {
+                let disp = self.track_display_name(&pl_id);
+                if !pl_id.eq_ignore_ascii_case(wanted_id) && !disp.eq_ignore_ascii_case(wanted_id) {
+                    continue;
+                }
+            }
+
+            let sub_tractor = self.find_sub_tractor_for_playlist(&pl_id);
+            let tractor_id: Option<String> = sub_tractor.and_then(|st| st.attr("id").map(String::from));
+            let tractor_idx = self.track_tractor_index(&pl_id);
+
+            let mut track_filters: Vec<String> = pl
                 .child_elements()
                 .filter(|e| e.name == "filter")
                 .filter_map(|e| e.get_prop("mlt_service"))
                 .collect();
-            let track_filter_details: Vec<Value> = pl
+            let mut track_filter_details: Vec<Value> = pl
                 .child_elements()
                 .filter(|e| e.name == "filter")
                 .map(|e| json!({
@@ -1017,16 +2854,56 @@ impl MltProject {
                     "out": e.attr("out"),
                 }))
                 .collect();
-            max_dur = max_dur.max(cursor);
-            tracks.push(json!({
+            if let Some(st) = sub_tractor {
+                for flt in st.child_elements().filter(|e| {
+                    e.name == "filter" && e.get_prop("internal_added").as_deref() != Some("237")
+                }) {
+                    if let Some(svc) = flt.get_prop("mlt_service") {
+                        track_filters.push(svc);
+                    }
+                    track_filter_details.push(json!({
+                        "id": flt.attr("id"),
+                        "service": flt.get_prop("mlt_service"),
+                        "in": flt.attr("in"),
+                        "out": flt.attr("out"),
+                    }));
+                }
+            }
+            let hide_attr = self
+                .main_tractor_index()
+                .and_then(|ti| match (self.root.children.get(ti), tractor_idx) {
+                    (Some(XmlNode::Element(tr)), Some(pos)) => tr
+                        .child_elements()
+                        .filter(|e| e.name == "track")
+                        .nth(pos)
+                        .and_then(|t| t.attr("hide"))
+                        .map(String::from),
+                    _ => None,
+                });
+            let is_audio_track = self.is_track_audio(&pl_id);
+            let is_locked = pl.get_prop("kdenlive:locked_track").as_deref() == Some("1")
+                || sub_tractor
+                    .and_then(|st| st.get_prop("kdenlive:locked_track"))
+                    .as_deref()
+                    == Some("1");
+            let mut track_obj = json!({
                 "id": pl_id,
-                "name": pl.get_prop("kdenlive:track_name").unwrap_or_else(|| pl_id.clone()),
-                "is_audio": pl.get_prop("kdenlive:audio_track").as_deref() == Some("1"),
+                "tractor_id": tractor_id,
+                "tractor_index": tractor_idx,
+                "name": self.track_display_name(&pl_id),
+                "is_audio": is_audio_track,
+                "muted": matches!(hide_attr.as_deref(), Some("audio") | Some("both")),
+                "hidden": matches!(hide_attr.as_deref(), Some("video") | Some("both")),
+                "locked": is_locked,
+                "entry_count": item_idx,
                 "duration_s": (cursor * 1000.0).round() / 1000.0,
                 "filters": track_filters,
                 "filter_details": track_filter_details,
-                "entries": entries,
-            }));
+            });
+            if !omit_entries {
+                track_obj["entries"] = Value::Array(entries);
+            }
+            tracks.push(track_obj);
         }
 
         let mut custom_transitions = Vec::new();
@@ -1065,6 +2942,7 @@ impl MltProject {
 
         json!({
             "project_path": norm_path(&self.path),
+            "summary_only": summary_only,
             "fps": (fps * 10000.0).round() / 10000.0,
             "total_duration_s": (max_dur * 1000.0).round() / 1000.0,
             "total_duration_tc": seconds_to_tc(max_dur),
@@ -1151,5 +3029,498 @@ mod tests {
         let loaded = MltProject::load(&tmp.to_string_lossy()).unwrap();
         assert_eq!(loaded.fps(), 30.0);
         let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn cdata_preserved_on_roundtrip() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<mlt LC_NUMERIC="C" producer="main_tractor">
+  <profile width="1920" height="1080" frame_rate_num="30" frame_rate_den="1"/>
+  <producer id="title1" in="0" out="89">
+    <property name="mlt_service">kdenlivetitle</property>
+    <property name="xmldata"><![CDATA[<kdenlivetitle><content>Ola &amp; Mundo</content></kdenlivetitle>]]></property>
+  </producer>
+  <playlist id="main_bin"/>
+  <playlist id="track_v1"/>
+  <tractor id="main_tractor" in="0" out="0">
+    <track hide="audio" producer="track_v1"/>
+  </tractor>
+</mlt>"#;
+        let root = parse_xml(xml).unwrap();
+        let prod = root.find_child_with_attr("producer", "id", "title1").unwrap();
+        assert_eq!(
+            prod.get_prop("xmldata").as_deref(),
+            Some("<kdenlivetitle><content>Ola &amp; Mundo</content></kdenlivetitle>")
+        );
+        let serialized = serialize_xml(&root).unwrap();
+        assert!(serialized.contains("<![CDATA[<kdenlivetitle><content>Ola &amp; Mundo</content></kdenlivetitle>]]>"));
+    }
+
+    #[test]
+    fn resolve_dynamic_track_aliases_above_three() {
+        let tmp = std::env::temp_dir().join(format!("kdenlive_rs_tracks_{}.kdenlive", Uuid::new_v4().simple()));
+        let proj = MltProject::create_new(tmp, 1920, 1080, 30, 1, 709, None, 4, 4);
+        assert_eq!(proj.resolve_track_id("V4").unwrap(), "track_v4");
+        assert_eq!(proj.resolve_track_id("a4").unwrap(), "track_a4");
+    }
+
+    #[test]
+    fn scope_auto_blend_splits_around_transition() {
+        let tmp = std::env::temp_dir().join(format!("kdenlive_rs_blend_{}.kdenlive", Uuid::new_v4().simple()));
+        let mut proj = MltProject::create_new(tmp, 1920, 1080, 30, 1, 709, None, 2, 1);
+        proj.scope_auto_blend_around(0, 1, 100, 129).unwrap();
+        let tr_idx = proj.main_tractor_index().unwrap();
+        let XmlNode::Element(tr) = &proj.root.children[tr_idx] else { panic!("tractor missing"); };
+        let qtblends: Vec<&XmlElement> = tr
+            .child_elements()
+            .filter(|e| e.name == "transition" && e.get_prop("mlt_service").as_deref() == Some("qtblend"))
+            .collect();
+        assert_eq!(qtblends.len(), 2);
+        assert_eq!(qtblends[0].attr("in"), Some("0"));
+        assert_eq!(qtblends[0].attr("out"), Some("99"));
+        assert_eq!(qtblends[1].attr("in"), Some("130"));
+        assert_eq!(qtblends[1].get_prop("kdenlive:open_ended").as_deref(), Some("1"));
+
+        // Second cross-transition later on the same track must ALSO split the open-ended post segment cleanly!
+        proj.scope_auto_blend_around(0, 1, 200, 229).unwrap();
+        let XmlNode::Element(tr2) = &proj.root.children[tr_idx] else { panic!("tractor missing"); };
+        let qtblends2: Vec<&XmlElement> = tr2
+            .child_elements()
+            .filter(|e| e.name == "transition" && e.get_prop("mlt_service").as_deref() == Some("qtblend"))
+            .collect();
+        assert_eq!(qtblends2.len(), 3);
+        assert_eq!(qtblends2[0].attr("out"), Some("99"));
+        assert_eq!(qtblends2[1].attr("in"), Some("130"));
+        assert_eq!(qtblends2[1].attr("out"), Some("199"));
+        assert_eq!(qtblends2[2].attr("in"), Some("230"));
+        assert_eq!(qtblends2[2].get_prop("kdenlive:open_ended").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn cdata_with_closing_delimiter_roundtrips_safely() {
+        let mut root = XmlElement::new("mlt");
+        let mut prod = XmlElement::with_attrs("producer", vec![("id", "t1".to_string())]);
+        prod.set_prop_cdata("xmldata", "<kdenlivetitle>a ]]> b</kdenlivetitle>");
+        root.push_child(prod);
+        let serialized = serialize_xml(&root).unwrap();
+        assert!(serialized.contains("]]]]><![CDATA[>"));
+        let reparsed = parse_xml(&serialized).unwrap();
+        let p = reparsed.find_child_with_attr("producer", "id", "t1").unwrap();
+        assert_eq!(p.get_prop("xmldata").as_deref(), Some("<kdenlivetitle>a ]]> b</kdenlivetitle>"));
+    }
+
+    #[test]
+    fn add_audio_track_creates_mix_even_when_a1_is_muted() {
+        let tmp = std::env::temp_dir().join(format!("kdenlive_rs_muted_{}.kdenlive", Uuid::new_v4().simple()));
+        let mut proj = MltProject::create_new(tmp, 1920, 1080, 30, 1, 709, None, 1, 1);
+        proj.set_track_state("track_a1", None, Some(true), None, None).unwrap();
+        let (_tid, new_idx) = proj.add_track("A2_SFX", true).unwrap();
+        let tr_idx = proj.main_tractor_index().unwrap();
+        let XmlNode::Element(tr) = &proj.root.children[tr_idx] else { panic!("tractor missing"); };
+        let has_mix = tr.child_elements().any(|e| {
+            e.name == "transition"
+                && e.get_prop("mlt_service").as_deref() == Some("mix")
+                && e.get_prop("b_track").as_deref() == Some(&new_idx.to_string())
+        });
+        assert!(has_mix, "expected auto_mix transition even when A1 is muted");
+    }
+
+    fn gui_multi_tractor_fixture() -> MltProject {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<mlt LC_NUMERIC="C" producer="main_tractor" version="7.24.0">
+  <profile description="HD 1080p 30 fps" width="1920" height="1080" progressive="1" sample_aspect_num="1" sample_aspect_den="1" display_aspect_num="16" display_aspect_den="9" frame_rate_num="30" frame_rate_den="1" colorspace="709"/>
+  <producer id="black_track" in="00:00:00.000" out="00:05:00.000">
+    <property name="length">9000</property>
+    <property name="resource">0</property>
+    <property name="mlt_service">color</property>
+  </producer>
+  <producer id="title1" in="0" out="89">
+    <property name="length">90</property>
+    <property name="mlt_service">kdenlivetitle</property>
+    <property name="xmldata"><![CDATA[<kdenlivetitle width="1920" height="1080"><item type="QGraphicsTextItem"><content>Test</content></item></kdenlivetitle>]]></property>
+  </producer>
+  <playlist id="main_bin">
+    <property name="kdenlive:docproperties.guides">[]</property>
+  </playlist>
+  <playlist id="playlist0"/>
+  <playlist id="playlist1"/>
+  <tractor id="tractor0" in="0" out="89">
+    <property name="kdenlive:audio_track">1</property>
+    <property name="kdenlive:track_name">Audio 1</property>
+    <track hide="video" producer="playlist0"/>
+    <track hide="video" producer="playlist1"/>
+    <filter id="internal_vol">
+      <property name="mlt_service">volume</property>
+      <property name="internal_added">237</property>
+    </filter>
+  </tractor>
+  <playlist id="playlist2">
+    <entry producer="title1" in="0" out="89"/>
+  </playlist>
+  <playlist id="playlist3"/>
+  <tractor id="tractor1" in="0" out="89">
+    <property name="kdenlive:track_name">Video 1</property>
+    <track hide="audio" producer="playlist2"/>
+    <track hide="audio" producer="playlist3"/>
+  </tractor>
+  <playlist id="playlist4"/>
+  <playlist id="playlist5"/>
+  <tractor id="tractor2" in="0" out="0">
+    <property name="kdenlive:track_name">Overlay V2</property>
+    <track hide="audio" producer="playlist4"/>
+    <track hide="audio" producer="playlist5"/>
+  </tractor>
+  <tractor id="main_tractor" in="0" out="89">
+    <property name="kdenlive:projectTractor">1</property>
+    <track producer="black_track"/>
+    <track hide="video" producer="tractor0"/>
+    <track hide="audio" producer="tractor1"/>
+    <track hide="audio" producer="tractor2"/>
+    <transition id="transition0">
+      <property name="a_track">0</property>
+      <property name="b_track">1</property>
+      <property name="mlt_service">mix</property>
+      <property name="always_active">1</property>
+      <property name="internal_added">237</property>
+    </transition>
+    <transition id="transition1">
+      <property name="a_track">0</property>
+      <property name="b_track">2</property>
+      <property name="mlt_service">qtblend</property>
+      <property name="always_active">1</property>
+      <property name="internal_added">237</property>
+    </transition>
+    <transition id="transition2">
+      <property name="a_track">0</property>
+      <property name="b_track">3</property>
+      <property name="mlt_service">qtblend</property>
+      <property name="always_active">1</property>
+      <property name="internal_added">237</property>
+    </transition>
+  </tractor>
+</mlt>"#;
+        let root = parse_xml(xml).unwrap();
+        MltProject {
+            path: PathBuf::from("fixture_gui.kdenlive"),
+            root,
+        }
+    }
+
+    #[test]
+    fn gui_multi_tractor_resolve_and_index() {
+        let proj = gui_multi_tractor_fixture();
+        // Positional V1/V2/A1 aliases (even when track names are custom)
+        assert_eq!(proj.resolve_track_id("V1").unwrap(), "playlist2");
+        assert_eq!(proj.resolve_track_id("V2").unwrap(), "playlist4");
+        assert_eq!(proj.resolve_track_id("A1").unwrap(), "playlist0");
+        // Sub-tractor IDs and sub-tractor kdenlive:track_name
+        assert_eq!(proj.resolve_track_id("tractor0").unwrap(), "playlist0");
+        assert_eq!(proj.resolve_track_id("tractor1").unwrap(), "playlist2");
+        assert_eq!(proj.resolve_track_id("tractor2").unwrap(), "playlist4");
+        assert_eq!(proj.resolve_track_id("Video 1").unwrap(), "playlist2");
+        assert_eq!(proj.resolve_track_id("Audio 1").unwrap(), "playlist0");
+        assert_eq!(proj.resolve_track_id("Overlay V2").unwrap(), "playlist4");
+
+        // Tractor indices in main_tractor (0=black_track, 1=tractor0, 2=tractor1, 3=tractor2)
+        assert_eq!(proj.track_tractor_index("playlist0"), Some(1));
+        assert_eq!(proj.track_tractor_index("playlist2"), Some(2));
+        assert_eq!(proj.track_tractor_index("playlist4"), Some(3));
+
+        // Audio & secondary playlist detection
+        assert!(proj.is_track_audio("playlist0"));
+        assert!(!proj.is_track_audio("playlist2"));
+        assert!(!proj.is_track_audio("playlist4"));
+        assert!(proj.is_internal_secondary_playlist("playlist1"));
+        assert!(proj.is_internal_secondary_playlist("playlist3"));
+        assert!(proj.is_internal_secondary_playlist("playlist5"));
+        assert!(!proj.is_internal_secondary_playlist("playlist0"));
+        assert!(!proj.is_internal_secondary_playlist("playlist2"));
+        assert!((proj.video_duration_seconds() - 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn gui_multi_tractor_validate_and_inspect() {
+        let proj = gui_multi_tractor_fixture();
+        let val = proj.validate(None);
+        assert_eq!(val["valid"], json!(true), "validate errors: {}", val);
+        assert_eq!(val["error_count"], json!(0));
+
+        let info = proj.inspect_json();
+        let tracks = info["tracks"].as_array().unwrap();
+        // Should expose only the 3 primary playlists (ignoring empty playlist1/playlist3/playlist5)
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[0]["id"], json!("playlist0"));
+        assert_eq!(tracks[0]["tractor_id"], json!("tractor0"));
+        assert_eq!(tracks[0]["name"], json!("Audio 1"));
+        assert_eq!(tracks[0]["is_audio"], json!(true));
+        assert_eq!(tracks[1]["id"], json!("playlist2"));
+        assert_eq!(tracks[1]["tractor_id"], json!("tractor1"));
+        assert_eq!(tracks[1]["name"], json!("Video 1"));
+        assert_eq!(tracks[1]["is_audio"], json!(false));
+        assert_eq!(tracks[2]["id"], json!("playlist4"));
+        assert_eq!(tracks[2]["tractor_id"], json!("tractor2"));
+        assert_eq!(tracks[2]["name"], json!("Overlay V2"));
+        assert_eq!(tracks[2]["is_audio"], json!(false));
+        assert!(info["missing_media"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn gui_multi_tractor_set_track_state_and_remove_track() {
+        let mut proj = gui_multi_tractor_fixture();
+        let state = proj
+            .set_track_state("playlist2", Some("Main Cam"), None, Some(true), Some(true))
+            .unwrap();
+        assert_eq!(state["name"], json!("Main Cam"));
+        assert_eq!(state["tractor_id"], json!("tractor1"));
+        assert_eq!(state["hidden"], json!(true));
+        assert_eq!(state["locked"], json!(true));
+        assert_eq!(proj.resolve_track_id("Main Cam").unwrap(), "playlist2");
+
+        // Remove V2 (tractor2 + playlist4 + playlist5)
+        let (removed_idx, removed_trs) = proj.remove_track("playlist4").unwrap();
+        assert_eq!(removed_idx, 3);
+        assert_eq!(removed_trs, 1);
+        assert!(proj.root.find_child_with_attr("tractor", "id", "tractor2").is_none());
+        assert!(proj.root.find_child_with_attr("playlist", "id", "playlist4").is_none());
+        assert!(proj.root.find_child_with_attr("playlist", "id", "playlist5").is_none());
+        let val = proj.validate(None);
+        assert_eq!(val["valid"], json!(true), "validate after remove: {}", val);
+    }
+
+    #[test]
+    fn set_prop_cdata_writes_and_updates_cdata() {
+        let mut el = XmlElement::with_attrs("producer", vec![("id", "t1".to_string())]);
+        el.set_prop_cdata("xmldata", "<kdenlivetitle>Hello</kdenlivetitle>");
+        let s1 = serialize_xml_fragment(&el).unwrap();
+        assert!(s1.contains("<![CDATA[<kdenlivetitle>Hello</kdenlivetitle>]]>"));
+
+        el.set_prop_cdata("xmldata", "<kdenlivetitle>Updated</kdenlivetitle>");
+        let s2 = serialize_xml_fragment(&el).unwrap();
+        assert!(s2.contains("<![CDATA[<kdenlivetitle>Updated</kdenlivetitle>]]>"));
+        assert!(!s2.contains("Hello"));
+    }
+
+    #[test]
+    fn resolve_resource_path_with_mlt_root_parent_and_timewarp() {
+        let base = std::env::temp_dir().join(format!("kdenlive_res_{}", Uuid::new_v4().simple()));
+        let root_media = base.join("media_root");
+        let proj_dir = base.join("proj_dir");
+        fs::create_dir_all(root_media.join("clips")).unwrap();
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        let f_in_root = root_media.join("clips").join("a.mp4");
+        let f_in_proj = proj_dir.join("local.wav");
+        fs::write(&f_in_root, b"fake mp4").unwrap();
+        fs::write(&f_in_proj, b"fake wav").unwrap();
+
+        let proj_path = proj_dir.join("rel.kdenlive");
+        let mut proj = MltProject::create_new(proj_path.clone(), 1920, 1080, 30, 1, 709, None, 2, 1);
+        proj.root.set_attr("root", norm_path(&root_media));
+
+        // 1. Relative path resolved against <mlt root="...">
+        let res1 = proj.resolve_resource_path("clips/a.mp4");
+        assert_eq!(res1, norm_path(&f_in_root));
+
+        // 2. timewarp:<speed>:<relative> and <speed>:<relative> resolved cleanly
+        let res_tw = proj.resolve_resource_path("timewarp:2.0:clips/a.mp4");
+        assert_eq!(res_tw, norm_path(&f_in_root));
+        let res_tw_std = proj.resolve_resource_path("0.5500:clips/a.mp4");
+        assert_eq!(res_tw_std, norm_path(&f_in_root));
+
+        // 3. Fallback against self.path.parent() when not under <mlt root>
+        let res2 = proj.resolve_resource_path("local.wav");
+        assert_eq!(res2, norm_path(&f_in_proj));
+
+        // 4. validate() and inspect_json() report zero missing_media for relative paths & generative producers
+        let mut p1 = XmlElement::with_attrs("producer", vec![("id", "p1".to_string()), ("in", "0".to_string()), ("out", "29".to_string())]);
+        p1.set_prop("resource", "clips/a.mp4");
+        p1.set_prop("mlt_service", "avformat-novalidate");
+        proj.insert_producer(p1);
+
+        let mut p2 = XmlElement::with_attrs("producer", vec![("id", "p2".to_string()), ("in", "0".to_string()), ("out", "29".to_string())]);
+        p2.set_prop("resource", "timewarp:1.5:clips/a.mp4");
+        p2.set_prop("mlt_service", "timewarp");
+        proj.insert_producer(p2);
+
+        let mut p_gen = XmlElement::with_attrs("producer", vec![("id", "gen1".to_string()), ("in", "0".to_string()), ("out", "29".to_string())]);
+        p_gen.set_prop("resource", "tone");
+        p_gen.set_prop("mlt_service", "tone");
+        proj.insert_producer(p_gen);
+
+        let mut p_frei = XmlElement::with_attrs("producer", vec![("id", "gen2".to_string()), ("in", "0".to_string()), ("out", "29".to_string())]);
+        p_frei.set_prop("resource", "frei0r.plasma");
+        p_frei.set_prop("mlt_service", "frei0r.plasma");
+        proj.insert_producer(p_frei);
+
+        let val = proj.validate(None);
+        assert_eq!(val["valid"], json!(true), "unexpected validate errors: {val}");
+        let insp = proj.inspect_json();
+        assert!(insp["missing_media"].as_array().unwrap().is_empty(), "unexpected missing_media: {insp}");
+
+        // 5. find_producer_by_resource matches backslash & case variations
+        let backslash_path = norm_path(&f_in_root).replace('/', "\\");
+        assert_eq!(proj.find_producer_by_resource(&backslash_path).map(|(id, _)| id), Some("p1".to_string()));
+        #[cfg(windows)]
+        {
+            let upper = backslash_path.to_uppercase();
+            assert_eq!(proj.find_producer_by_resource(&upper).map(|(id, _)| id), Some("p1".to_string()));
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn auto_snapshots_and_consecutive_undos() {
+        let base = std::env::temp_dir().join(format!("kdenlive_undo_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&base).unwrap();
+        let proj_path = base.join("edit_me.kdenlive");
+        let p_str = proj_path.to_string_lossy().to_string();
+
+        // Save 0: initial state (no snapshot created yet because file didn't exist)
+        let mut proj = MltProject::create_new(proj_path.clone(), 1920, 1080, 30, 1, 709, None, 2, 1);
+        proj.save().unwrap();
+        assert_eq!(MltProject::list_snapshots(&p_str).unwrap().len(), 0);
+
+        // Edit 1 + Save -> snapshot 1 stores state 0 (0 markers)
+        proj.add_marker(1.0, "M1", 0).unwrap();
+        proj.save().unwrap();
+        assert_eq!(MltProject::list_snapshots(&p_str).unwrap().len(), 1);
+
+        // Edit 2 + Save -> snapshot 2 stores state 1 (1 marker)
+        proj.add_marker(2.0, "M2", 0).unwrap();
+        proj.save().unwrap();
+        assert_eq!(MltProject::list_snapshots(&p_str).unwrap().len(), 2);
+
+        // Edit 3 + Save -> snapshot 3 stores state 2 (2 markers)
+        proj.add_marker(3.0, "M3", 0).unwrap();
+        proj.save().unwrap();
+        assert_eq!(MltProject::list_snapshots(&p_str).unwrap().len(), 3);
+
+        // First undo -> restores state 2 (2 markers), consumes snapshot 3
+        let u1 = MltProject::restore_snapshot(&p_str, None, 1).unwrap();
+        assert_eq!(u1["status"], json!("restored"));
+        assert_eq!(u1["remaining_snapshots"], json!(2));
+        let loaded1 = MltProject::load(&p_str).unwrap();
+        assert_eq!(loaded1.inspect_json()["markers"].as_array().unwrap().len(), 2);
+
+        // Second consecutive undo -> restores state 1 (1 marker), consumes snapshot 2
+        let u2 = MltProject::restore_snapshot(&p_str, None, 1).unwrap();
+        assert_eq!(u2["remaining_snapshots"], json!(1));
+        let loaded2 = MltProject::load(&p_str).unwrap();
+        assert_eq!(loaded2.inspect_json()["markers"].as_array().unwrap().len(), 1);
+
+        // Third consecutive undo -> restores state 0 (0 markers)
+        let u3 = MltProject::restore_snapshot(&p_str, None, 1).unwrap();
+        assert_eq!(u3["remaining_snapshots"], json!(0));
+        let loaded3 = MltProject::load(&p_str).unwrap();
+        assert_eq!(loaded3.inspect_json()["markers"].as_array().unwrap().len(), 0);
+
+        // Test cap at MAX_HISTORY_SNAPSHOTS (20)
+        for i in 0..25 {
+            proj.add_marker(i as f64, &format!("Cap {i}"), 0).unwrap();
+            proj.save().unwrap();
+        }
+        assert_eq!(MltProject::list_snapshots(&p_str).unwrap().len(), MAX_HISTORY_SNAPSHOTS);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_base_video_and_audio_tracks_reanchors_transitions() {
+        let tmp = std::env::temp_dir().join(format!("kdenlive_reanchor_{}.kdenlive", Uuid::new_v4().simple()));
+        let mut proj = MltProject::create_new(tmp, 1920, 1080, 30, 1, 709, None, 3, 3);
+        // Tracks initially: V1=0, V2=1, V3=2, A1=3, A2=4, A3=5
+
+        // Remove base video V1 (index 0)
+        let (rem_v_idx, _) = proj.remove_track("track_v1").unwrap();
+        assert_eq!(rem_v_idx, 0);
+        // Now V2=0 (new base video), V3=1 -> V3 MUST have qtblend(a_track=0, b_track=1)
+        let tr_idx = proj.main_tractor_index().unwrap();
+        let XmlNode::Element(tr) = &proj.root.children[tr_idx] else { panic!("tractor missing"); };
+        let has_v3_blend = tr.child_elements().any(|e| {
+            e.name == "transition"
+                && e.get_prop("mlt_service").as_deref() == Some("qtblend")
+                && e.get_prop("a_track").as_deref() == Some("0")
+                && e.get_prop("b_track").as_deref() == Some("1")
+        });
+        assert!(has_v3_blend, "V3 must be re-anchored to new base video track 0");
+
+        // Now remove base audio A1 (now at index 2)
+        let (rem_a_idx, _) = proj.remove_track("track_a1").unwrap();
+        assert_eq!(rem_a_idx, 2);
+        // Remaining tracks: V2=0, V3=1, A2=2 (new base audio), A3=3 -> A3 MUST have mix(a_track=2, b_track=3)
+        let tr_idx2 = proj.main_tractor_index().unwrap();
+        let XmlNode::Element(tr2) = &proj.root.children[tr_idx2] else { panic!("tractor missing"); };
+        let has_a3_mix = tr2.child_elements().any(|e| {
+            e.name == "transition"
+                && e.get_prop("mlt_service").as_deref() == Some("mix")
+                && e.get_prop("a_track").as_deref() == Some("2")
+                && e.get_prop("b_track").as_deref() == Some("3")
+        });
+        assert!(has_a3_mix, "A3 must be re-anchored to new base audio track 2");
+
+        let val = proj.validate(None);
+        assert_eq!(val["valid"], json!(true), "validate after re-anchor: {val}");
+    }
+
+    #[test]
+    fn inspect_json_filtered_summary_and_track_filter() {
+        let mut proj = MltProject::create_new(PathBuf::from("filt.kdenlive"), 1920, 1080, 30, 1, 709, None, 2, 1);
+        let mut p = XmlElement::with_attrs("producer", vec![("id", "t1".to_string()), ("in", "0".to_string()), ("out", "89".to_string())]);
+        p.set_prop("mlt_service", "color");
+        p.set_prop("resource", "0x000000ff");
+        proj.insert_producer(p);
+        proj.playlist_mut("track_v1").unwrap().push_child(XmlElement::with_attrs(
+            "entry",
+            vec![("producer", "t1".to_string()), ("in", "0".to_string()), ("out", "89".to_string())],
+        ));
+
+        let filtered = proj.inspect_json_filtered(true, Some("V1"), true);
+        let tracks = filtered["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0]["id"], json!("track_v1"));
+        assert_eq!(tracks[0]["entry_count"], json!(1));
+        assert!(tracks[0].get("entries").is_none(), "summary_only must omit entries");
+        assert!((tracks[0]["duration_s"].as_f64().unwrap() - 3.0).abs() < 1e-3);
+
+        let full = proj.inspect_json();
+        assert_eq!(full["tracks"].as_array().unwrap().len(), 3);
+        assert!(full["tracks"][0]["entries"].is_array());
+    }
+
+    #[test]
+    fn export_chapters_youtube_and_ffmetadata() {
+        let mut proj = MltProject::create_new(PathBuf::from("chap.kdenlive"), 1920, 1080, 30, 1, 709, None, 1, 1);
+        let mut p = XmlElement::with_attrs("producer", vec![("id", "c1".to_string()), ("in", "0".to_string()), ("out", "5399".to_string())]);
+        p.set_prop("mlt_service", "color");
+        p.set_prop("resource", "0x000000ff");
+        proj.insert_producer(p);
+        proj.playlist_mut("track_v1").unwrap().push_child(XmlElement::with_attrs(
+            "entry",
+            vec![("producer", "c1".to_string()), ("in", "0".to_string()), ("out", "5399".to_string())],
+        ));
+
+        proj.add_marker(85.0, "Tema 2", 0).unwrap();
+        proj.add_marker(0.0, "Intro", 0).unwrap();
+        proj.add_marker(150.0, "Conclusão", 1).unwrap();
+
+        let yt = proj.export_chapters("youtube");
+        assert_eq!(yt["format"], json!("youtube"));
+        assert_eq!(yt["chapter_count"], json!(3));
+        assert_eq!(yt["content"], json!("00:00 Intro\n01:25 Tema 2\n02:30 Conclusão"));
+
+        let ff = proj.export_chapters("ffmetadata");
+        assert_eq!(ff["format"], json!("ffmetadata"));
+        let ff_str = ff["content"].as_str().unwrap();
+        assert!(ff_str.starts_with(";FFMETADATA1\n"));
+        assert!(ff_str.contains("[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=85000\ntitle=Intro\n"));
+        assert!(ff_str.contains("START=85000\nEND=150000\ntitle=Tema 2\n"));
+        assert!(ff_str.contains("START=150000\nEND=180000\ntitle=Conclusão\n"));
+
+        // >= 1 hour uses HH:MM:SS format
+        proj.add_marker(3665.0, "Bônus", 0).unwrap();
+        let yt_long = proj.export_chapters("youtube");
+        assert!(yt_long["content"].as_str().unwrap().contains("00:00:00 Intro"));
+        assert!(yt_long["content"].as_str().unwrap().contains("01:01:05 Bônus"));
     }
 }

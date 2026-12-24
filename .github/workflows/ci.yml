@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Build, Clippy & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Cargo.toml and plugin.json versions match
+        shell: bash
+        run: |
+          CARGO_VER=$(grep -m1 '^version' server-rs/Cargo.toml | sed -E 's/version *= *"([^"]+)"/\1/' | tr -d '\r')
+          PLUGIN_VER=$(python3 -c 'import json; print(json.load(open("plugin.json", encoding="utf-8"))["version"])' 2>/dev/null || python -c 'import json; print(json.load(open("plugin.json", encoding="utf-8"))["version"])')
+          echo "Cargo.toml version: $CARGO_VER"
+          echo "plugin.json version: $PLUGIN_VER"
+          if [ -z "$CARGO_VER" ] || [ "$CARGO_VER" != "$PLUGIN_VER" ]; then
+            echo "::error::Version mismatch between server-rs/Cargo.toml ($CARGO_VER) and plugin.json ($PLUGIN_VER)"
+            exit 1
+          fi
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server-rs -> target
+
+      - name: Install melt & ffmpeg on Ubuntu for full real E2E rendering
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends melt ffmpeg frei0r-plugins
+          melt -version || true
+          ffmpeg -version | head -n 1
+
+      - name: Run cargo clippy
+        working-directory: server-rs
+        run: cargo clippy --all-targets
+
+      - name: Run cargo test (unit + E2E)
+        working-directory: server-rs
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: cargo test -- --nocapture
