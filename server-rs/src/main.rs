@@ -1,8 +1,11 @@
 #![recursion_limit = "256"]
 
+mod effectcraft;
+mod effectcraft_lifecycle;
 mod effects;
 mod env;
 mod error;
+mod library;
 mod media;
 mod mlt;
 mod phase2;
@@ -195,7 +198,7 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
-fn detect_image_mime(path: &Path) -> &'static str {
+fn detect_image_mime(path: &Path) -> Option<&'static str> {
     match path
         .extension()
         .and_then(|e| e.to_str())
@@ -203,11 +206,12 @@ fn detect_image_mime(path: &Path) -> &'static str {
         .to_lowercase()
         .as_str()
     {
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "bmp" => "image/bmp",
-        _ => "image/png",
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
     }
 }
 
@@ -228,6 +232,10 @@ fn tool_annotations_for(name: &str) -> Value {
             | "kdenlive_analyze_audio"
             | "kdenlive_detect_beats"
             | "kdenlive_list_snapshots"
+            | "kdenlive_inspect_effectcraft"
+            | "kdenlive_list_motion_graphics"
+            | "kdenlive_list_libraries"
+            | "kdenlive_search_library"
     );
     let destructive = matches!(
         name,
@@ -248,6 +256,11 @@ fn tool_annotations_for(name: &str) -> Value {
             | "kdenlive_render_preview"
             | "kdenlive_render_contact_sheet"
             | "kdenlive_generate_filmstrip"
+            | "kdenlive_render_effectcraft"
+            | "kdenlive_clean_motion_cache"
+            | "kdenlive_update_motion_graphic"
+            | "kdenlive_create_effectcraft_template"
+            | "kdenlive_remove_library"
     );
     let idempotent = read_only
         || matches!(
@@ -257,12 +270,17 @@ fn tool_annotations_for(name: &str) -> Value {
                 | "kdenlive_update_filter"
                 | "kdenlive_import_media"
                 | "kdenlive_export_chapters"
+                | "kdenlive_add_library"
+                | "kdenlive_sync_library"
+                | "kdenlive_stage_asset"
+                | "kdenlive_export_credits"
         );
+    let open_world = name == "kdenlive_fetch_asset";
     json!({
         "readOnlyHint": read_only,
         "destructiveHint": destructive,
         "idempotentHint": idempotent,
-        "openWorldHint": false
+        "openWorldHint": open_world
     })
 }
 
@@ -295,7 +313,25 @@ fn mcp_resources_list() -> Value {
             "uri": "kdenlive://assets",
             "name": "Kdenlive Local Assets Library",
             "mimeType": "application/json",
-            "description": "Catálogo local de presets de efeitos, LUTs .cube, overlays, máscaras luma e SFX."
+            "description": "Catálogo local de presets de efeitos, LUTs .cube, overlays, máscaras luma, SFX e templates EffectCraft (assets/motion/)."
+        },
+        {
+            "uri": "kdenlive://motion-catalog",
+            "name": "EffectCraft Motion Graphics Catalog",
+            "mimeType": "application/json",
+            "description": "Catálogo unificado de templates locais (.ecproj/.ectemplate), 8 templates built-in do EffectCraft e 8 text presets nativos."
+        },
+        {
+            "uri": "kdenlive://effectcraft-jsx-cookbook",
+            "name": "EffectCraft JSX Cookbook",
+            "mimeType": "text/markdown",
+            "description": "Receitas JSX verificadas para EffectCraft (KDENLIVE_WIDTH/HEIGHT/FPS, sourceRectAtTime, easing por expressão, texto cinético e undo groups)."
+        },
+        {
+            "uri": "kdenlive://libraries",
+            "name": "Kdenlive Local & Optional External Libraries",
+            "mimeType": "application/json",
+            "description": "Registro de bibliotecas locais configuradas (~/.kdenlive-mcp/libraries.json), pastas nativas Kdenlive/EffectCraft, status de sandbox e provedores externos opcionais."
         }
     ])
 }
@@ -342,6 +378,47 @@ fn handle_resources_read(id: &Value, params: &Value) -> Value {
                 }
             }),
         },
+        "kdenlive://motion-catalog" => {
+            let val = effectcraft_lifecycle::motion_catalog_resource_json();
+            let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "contents": [{
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": text
+                    }]
+                }
+            })
+        }
+        "kdenlive://effectcraft-jsx-cookbook" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "contents": [{
+                    "uri": uri,
+                    "mimeType": "text/markdown",
+                    "text": effectcraft_lifecycle::effectcraft_jsx_cookbook_text()
+                }]
+            }
+        }),
+        "kdenlive://libraries" => {
+            let val = library::libraries_resource_json();
+            let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "contents": [{
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": text
+                    }]
+                }
+            })
+        }
         _ => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -402,6 +479,54 @@ fn mcp_prompts_list() -> Value {
                     "required": false
                 }
             ]
+        },
+        {
+            "name": "motion-graphics",
+            "description": "Combina EffectCraft (motion graphics com canal alpha, lower-thirds, títulos cinéticos, badges e scripts JSX) diretamente na timeline do Kdenlive.",
+            "arguments": [
+                {
+                    "name": "media_path",
+                    "description": "Caminho do vídeo base (opcional)",
+                    "required": false
+                },
+                {
+                    "name": "style",
+                    "description": "Tipo de motion graphic desejado (ex.: lower_third_modern, title_kinetic_hero, callout_badge ou script JSX)",
+                    "required": false
+                }
+            ]
+        },
+        {
+            "name": "youtube-graphics-pack",
+            "description": "Pacote completo para YouTube: lower-thirds, chapter cards sincronizados com marcadores, CTA Inscreva-se e transições stinger com SFX.",
+            "arguments": [
+                {
+                    "name": "media_path",
+                    "description": "Caminho do vídeo principal (opcional)",
+                    "required": false
+                },
+                {
+                    "name": "style",
+                    "description": "Identidade visual/tom desejado (ex.: tech, educacional, corporativo)",
+                    "required": false
+                }
+            ]
+        },
+        {
+            "name": "reels-viral-graphics",
+            "description": "Gráficos verticais 9:16 com safe zones: hook inicial, KPIs/callouts, legendas cinéticas e fluxo Draft → Master.",
+            "arguments": [
+                {
+                    "name": "media_path",
+                    "description": "Caminho do vídeo vertical (opcional)",
+                    "required": false
+                },
+                {
+                    "name": "style",
+                    "description": "Ritmo visual desejado (ex.: impactante, clean, creator)",
+                    "required": false
+                }
+            ]
         }
     ])
 }
@@ -433,7 +558,7 @@ fn handle_prompts_get(id: &Value, params: &Value) -> Value {
                  1. Faça `kdenlive_probe_media` para checar dimensões, rotação e FPS; crie projeto vertical 9:16 (ou preserve 9:16 original sem barras pretas).\n\
                  2. Remova pausas mortas com `kdenlive_auto_cut_silence` (mantendo padding natural).\n\
                  3. Normalize a voz (`kdenlive_normalize_audio`, alvo -14 LUFS) e adicione ritmo com leves push-ins (`kdenlive_transform_clip` / `kdenlive_apply_ken_burns`).\n\
-                 4. Importe legendas estilizadas em ASS (com borda/sombra legíveis em vertical) via `kdenlive_import_subtitles`.\n\
+                 4. Importe legendas estilizadas em ASS (com borda/sombra legíveis em vertical) via `kdenlive_add_styled_subtitles`.\n\
                  5. Valide visualmente com `kdenlive_render_contact_sheet` (`return_image: true`) antes de exportar com `kdenlive_export_video` (`preset: \"reels_vertical\"`)."
             ),
         ),
@@ -457,6 +582,38 @@ fn handle_prompts_get(id: &Value, params: &Value) -> Value {
                  3. Adicione fades suaves de entrada/saída (`kdenlive_add_fade`) e transições discretas quando houver múltiplos cortes.\n\
                  4. Renderize preview inline (`kdenlive_render_preview` / `kdenlive_render_contact_sheet` com `return_image: true`) para aprovar a cor.\n\
                  5. Exporte em alta qualidade com aceleração GPU (`kdenlive_export_video`, `hw_accel: \"auto\"`)."
+            ),
+        ),
+        "motion-graphics" => (
+            "Motion graphics com transparência (EffectCraft) compostos na timeline do Kdenlive",
+            format!(
+                "Adicione motion graphics profissionais com canal alpha{media_clause}{style_clause} combinando Kdenlive MCP + EffectCraft:\n\
+                 1. Verifique `kdenlive_check_environment` (`ready_for_effectcraft_motion`) e liste os templates prontos em `assets/motion/` com `kdenlive_list_assets` ou `kdenlive_inspect_effectcraft`.\n\
+                 2. Prepare o projeto preservando resolução/FPS originais (`kdenlive_auto_project_from_media`).\n\
+                 3. Insira lower-thirds, títulos cinéticos, badges ou composições JSX customizadas diretamente em `V2` com `kdenlive_add_motion_graphic` (usando `text_overrides`, `position_tc` e `blend_mode: \"normal\"` para transparência ProRes 4444 RGBA).\n\
+                 4. Opcionalmente sincronize SFX (`kdenlive_add_sfx`) no instante da animação.\n\
+                 5. Valide visualmente com `kdenlive_render_preview` (`return_image: true`) e exporte com `kdenlive_export_video`."
+            ),
+        ),
+        "youtube-graphics-pack" => (
+            "Pacote completo de motion graphics YouTube (lower-thirds, chapter cards, CTA e stingers)",
+            format!(
+                "Monte um pacote de gráficos YouTube{media_clause}{style_clause} com Kdenlive + EffectCraft:\n\
+                 1. Consulte o recurso `kdenlive://motion-catalog` para escolher templates `.ectemplate`/`.ecproj` e controles exatos.\n\
+                 2. Prepare o projeto com `kdenlive_auto_project_from_media` e crie marcadores de capítulos (`kdenlive_add_marker`).\n\
+                 3. Gere os chapter cards automaticamente com `kdenlive_sync_motion_graphics` (`mode: \"markers\"`, `template: \"chapter_title_card\"`) e insira `lower_third_modern` + `subscribe_cta_pill` em `quality: \"draft\"`.\n\
+                 4. Adicione transições stinger nos cortes principais com `kdenlive_add_stinger_transition` (`template: \"stinger_wipe_modern\"`, `sfx: \"cinematic_whoosh\"`).\n\
+                 5. Valide visualmente com `kdenlive_render_contact_sheet` (`return_image: true`), promova os drafts para master via `kdenlive_update_motion_graphic` (`quality: \"best\"`, `resolution: \"full\"`) e exporte com `kdenlive_export_video`."
+            ),
+        ),
+        "reels-viral-graphics" => (
+            "Pacote de motion graphics vertical 9:16 para Reels/Shorts/TikTok",
+            format!(
+                "Crie uma edição vertical 9:16 com gráficos de alta retenção{media_clause}{style_clause}:\n\
+                 1. Preserve a resolução vertical 9:16 com `kdenlive_auto_project_from_media` e corte pausas mortas (`kdenlive_auto_cut_silence`).\n\
+                 2. Insira um gancho nos primeiros 3s com `kdenlive_add_motion_graphic` (`template: \"reels_hook_headline\"`, `fit_mode: \"auto\"`) e métricas/destaques com `stat_counter_kpi` ou `callout_badge` (`Label`/`Value`).\n\
+                 3. Aplique legendas estilizadas ASS (`kdenlive_add_styled_subtitles`) ou tipografia cinética RGBA (`kdenlive_sync_motion_graphics`, `mode: \"subtitles\"`).\n\
+                 4. Inspecione rapidamente com `kdenlive_render_effectcraft` (`preview_times_s: [0.3, 1.0, 2.0]`, `return_image: true`) e exporte com `kdenlive_export_video`."
             ),
         ),
         _ => {
@@ -518,16 +675,14 @@ fn execute_tool_call(
     let _ctx_guard = RequestContextGuard::activate(progress_token, cancel_flag);
     let res = tools::dispatch(name, args);
     match res {
-        Ok(value) => {
-            let mut content = vec![json!({
-                "type": "text",
-                "text": serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
-            })];
+        Ok(mut value) => {
+            let mut inline_image: Option<Value> = None;
             let is_image_tool = matches!(
                 name,
                 "kdenlive_render_preview"
                     | "kdenlive_render_contact_sheet"
                     | "kdenlive_generate_filmstrip"
+                    | "kdenlive_render_effectcraft"
             );
             if is_image_tool
                 && args.get("return_image").and_then(Value::as_bool) == Some(true)
@@ -535,21 +690,55 @@ fn execute_tool_call(
                 let img_path = value
                     .get("output_path")
                     .and_then(Value::as_str)
-                    .or_else(|| args.get("output_path").and_then(Value::as_str));
+                    .or_else(|| args.get("output_path").and_then(Value::as_str))
+                    .map(String::from);
                 if let Some(raw_path) = img_path {
-                    let p = Path::new(raw_path);
-                    if let Ok(meta) = fs::metadata(p) {
-                        if meta.is_file() && meta.len() <= MAX_INLINE_IMAGE_BYTES {
-                            if let Ok(bytes) = fs::read(p) {
-                                content.push(json!({
-                                    "type": "image",
-                                    "data": encode_base64(&bytes),
-                                    "mimeType": detect_image_mime(p)
-                                }));
+                    let p = Path::new(&raw_path);
+                    match detect_image_mime(p) {
+                        Some(mime) => match fs::metadata(p) {
+                            Ok(meta) if meta.is_file() && meta.len() <= MAX_INLINE_IMAGE_BYTES => {
+                                if let Ok(bytes) = fs::read(p) {
+                                    inline_image = Some(json!({
+                                        "type": "image",
+                                        "data": encode_base64(&bytes),
+                                        "mimeType": mime
+                                    }));
+                                }
+                            }
+                            Ok(meta) if meta.is_file() => {
+                                if let Some(obj) = value.as_object_mut() {
+                                    obj.insert(
+                                        "return_image_warning".to_string(),
+                                        json!(format!(
+                                            "Imagem inline omitida: tamanho ({} bytes) excede o limite de {} bytes.",
+                                            meta.len(),
+                                            MAX_INLINE_IMAGE_BYTES
+                                        )),
+                                    );
+                                }
+                            }
+                            _ => {}
+                        },
+                        None => {
+                            if let Some(obj) = value.as_object_mut() {
+                                obj.insert(
+                                    "return_image_warning".to_string(),
+                                    json!(format!(
+                                        "return_image=true ignorado porque '{}' não é uma imagem (use preview_time_s ou preview_times_s para prévia PNG inline).",
+                                        p.file_name().and_then(|n| n.to_str()).unwrap_or(&raw_path)
+                                    )),
+                                );
                             }
                         }
                     }
                 }
+            }
+            let mut content = vec![json!({
+                "type": "text",
+                "text": serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+            })];
+            if let Some(img_block) = inline_image {
+                content.push(img_block);
             }
             json!({
                 "jsonrpc": "2.0",
@@ -602,11 +791,11 @@ fn handle_request(req: &Value) -> Option<Value> {
             let client_ver = params
                 .get("protocolVersion")
                 .and_then(Value::as_str)
-                .unwrap_or("2024-11-05");
+                .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0]);
             let ver = if SUPPORTED_PROTOCOL_VERSIONS.contains(&client_ver) {
                 client_ver
             } else {
-                "2024-11-05"
+                SUPPORTED_PROTOCOL_VERSIONS[0]
             };
             Some(json!({
                 "jsonrpc": "2.0",
@@ -623,7 +812,7 @@ fn handle_request(req: &Value) -> Option<Value> {
                         "name": SERVER_NAME,
                         "version": SERVER_VERSION
                     },
-                    "instructions": "Regra 1 (Contexto ambíguo): quando o usuário chamar /kdenlive ou pedir uma edição vaga/com pouco contexto (ex.: 'edita isso', 'faz uma edição legal', 'melhora esse vídeo'), faça primeiro perguntas objetivas e curtas (múltipla escolha ou bullets) sobre estilo desejado, movimento de câmera/zoom (sem zoom vs push-in/impacto), cor/VFX, áudio/voz/SFX e texto/legendas/transições antes de editar. Se o pedido já for claro, execute direto. Regra 2 (Resolução e enquadramento): sempre preserve a resolução, proporção (aspect ratio) e FPS originais da mídia de entrada (prefira kdenlive_auto_project_from_media ou match_media) e NÃO adicione bordas pretas, letterbox ou pillarbox (ex.: frei0r.letterb0xed, crop/pad com barras), salvo pedido explícito. Use kdenlive_list_effects, kdenlive_inspect_effect e kdenlive_list_assets para descobrir filtros, LUTs, presets, lumas, overlays e SFX."
+                    "instructions": "Regra 1 (Contexto ambíguo): quando o usuário chamar /kdenlive ou pedir uma edição vaga/com pouco contexto (ex.: 'edita isso', 'faz uma edição legal', 'melhora esse vídeo'), faça primeiro perguntas objetivas e curtas (múltipla escolha ou bullets) sobre estilo desejado, movimento de câmera/zoom (sem zoom vs push-in/impacto), cor/VFX, áudio/voz/SFX e texto/legendas/transições antes de editar. Se o pedido já for claro, execute direto. Regra 2 (Resolução e enquadramento): sempre preserve a resolução, proporção (aspect ratio) e FPS originais da mídia de entrada (prefira kdenlive_auto_project_from_media ou match_media) e NÃO adicione bordas pretas, letterbox ou pillarbox (ex.: frei0r.letterb0xed, crop/pad com barras), salvo pedido explícito. Use kdenlive_list_effects, kdenlive_inspect_effect, kdenlive_list_assets e o recurso kdenlive://motion-catalog para descobrir filtros, LUTs, presets, lumas, overlays, SFX e templates EffectCraft (.ecproj/.ectemplate/built-ins). Quando EffectCraft estiver disponível (ready_for_effectcraft_motion=true), use kdenlive_add_motion_graphic (suporta quality='draft', fit_mode='auto' e batch_edit), kdenlive_list_motion_graphics, kdenlive_update_motion_graphic, kdenlive_add_stinger_transition, kdenlive_sync_motion_graphics e kdenlive_clean_motion_cache."
                 }
             }))
         }
@@ -867,9 +1056,25 @@ mod tests {
         let res = handle_request(&json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list" }))
             .expect("resources/list response");
         let resources = res["result"]["resources"].as_array().expect("resources array");
-        assert_eq!(resources.len(), 2);
+        assert_eq!(resources.len(), 5);
         assert_eq!(resources[0]["uri"], json!("kdenlive://presets"));
         assert_eq!(resources[1]["uri"], json!("kdenlive://assets"));
+        assert_eq!(resources[2]["uri"], json!("kdenlive://motion-catalog"));
+        assert_eq!(resources[3]["uri"], json!("kdenlive://effectcraft-jsx-cookbook"));
+
+        let res_cookbook = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 43,
+            "method": "resources/read",
+            "params": { "uri": "kdenlive://effectcraft-jsx-cookbook" }
+        }))
+        .expect("cookbook response");
+        assert_eq!(res_cookbook["result"]["contents"][0]["mimeType"], json!("text/markdown"));
+        assert!(res_cookbook["result"]["contents"][0]["text"].as_str().unwrap().contains("KDENLIVE_WIDTH"));
+
+        assert_eq!(detect_image_mime(Path::new("frame.png")), Some("image/png"));
+        assert_eq!(detect_image_mime(Path::new("clip.mov")), None);
+        assert_eq!(detect_image_mime(Path::new("clip.mp4")), None);
 
         let res_read = handle_request(&json!({
             "jsonrpc": "2.0",
@@ -899,10 +1104,13 @@ mod tests {
         let prompts = handle_request(&json!({ "jsonrpc": "2.0", "id": 5, "method": "prompts/list" }))
             .expect("prompts/list response");
         let prompt_arr = prompts["result"]["prompts"].as_array().expect("prompts array");
-        assert_eq!(prompt_arr.len(), 3);
+        assert_eq!(prompt_arr.len(), 6);
         assert_eq!(prompt_arr[0]["name"], json!("edit-reels"));
         assert_eq!(prompt_arr[1]["name"], json!("clean-podcast"));
         assert_eq!(prompt_arr[2]["name"], json!("cinematic-grade"));
+        assert_eq!(prompt_arr[3]["name"], json!("motion-graphics"));
+        assert_eq!(prompt_arr[4]["name"], json!("youtube-graphics-pack"));
+        assert_eq!(prompt_arr[5]["name"], json!("reels-viral-graphics"));
 
         let prompt_get = handle_request(&json!({
             "jsonrpc": "2.0",
@@ -922,6 +1130,7 @@ mod tests {
             .expect("prompt message text");
         assert!(msg_text.contains("C:/videos/demo.mp4"));
         assert!(msg_text.contains("dinâmico"));
+        assert!(msg_text.contains("kdenlive_add_styled_subtitles"));
 
         let prompt_bad = handle_request(&json!({
             "jsonrpc": "2.0",

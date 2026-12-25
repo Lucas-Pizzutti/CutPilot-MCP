@@ -1,6 +1,6 @@
-# Kdenlive Plugin — Motor Nativo em Rust (`kdenlive-mcp.exe` v0.7.2)
+# Kdenlive Plugin — Motor Nativo em Rust (`kdenlive-mcp.exe` v0.10.0)
 
-Plugin global para o Antigravity criar, editar, analisar, pré-visualizar e exportar projetos **Kdenlive** (`.kdenlive` / MLT XML) usando um **binário nativo em Rust** (zero dependência de Python em tempo de execução).
+Plugin global para o Antigravity criar, editar, analisar, pré-visualizar e exportar projetos **Kdenlive** (`.kdenlive` / MLT XML) usando um **binário nativo em Rust** (zero dependência de Python em tempo de execução), com ponte integrada **EffectCraft Motion Graphics** (Dynamic Link open-source editável com canal alpha ProRes 4444 RGBA, templates `.ecproj`/`.ectemplate`, cache por hash, workflow Draft → Master, stingers, sync em lote e suporte Dual-MCP) e **Sistema Unificado de Bibliotecas Locais e Provedores Externos Opcionais v0.10.0**.
 
 ## Requisitos
 
@@ -9,29 +9,116 @@ Plugin global para o Antigravity criar, editar, analisar, pré-visualizar e expo
   ```powershell
   winget install KDE.Kdenlive
   ```
+- **EffectCraft** *(opcional, para motion graphics animados RGBA e modo Dual-MCP)*: detectado automaticamente em `EFFECTCRAFT_CLI`, `PATH`, `%LOCALAPPDATA%\Programs\ArtCraft\EffectCraft`, `%LOCALAPPDATA%\EffectCraft` ou `C:\Program Files\ArtCraft\EffectCraft`.
 
 ## Estrutura
 
 - `bin/kdenlive-mcp.exe`: executável release em Rust (`opt-level = 3`, `lto = "thin"`, `strip = true`).
-- `server-rs/`: código-fonte completo (`main.rs`, `effects.rs`, `env.rs`, `timecode.rs`, `mlt.rs`, `phase2.rs`, `phase3_features.rs`, `media.rs`, `tools.rs`, `error.rs`) + testes E2E (`tests/e2e_mcp.rs`).
+- `server-rs/`: código-fonte completo (`main.rs`, `effects.rs`, `effectcraft.rs`, `effectcraft_lifecycle.rs`, `library/`, `env.rs`, `timecode.rs`, `mlt.rs`, `phase2.rs`, `phase3_features.rs`, `media.rs`, `tools.rs`, `error.rs`) + testes E2E (`tests/e2e_mcp.rs`).
 - `assets/`: biblioteca local reutilizável de efeitos (sem bordas pretas):
   - `presets.json`: 16 presets curados de cor, VFX e áudio.
   - `luts/`: 6 LUTs 3D `.cube` (33×33×33).
   - `lumas/`: 5 máscaras `.pgm` para transições wipe/iris.
   - `overlays/`: 3 overlays prontos em fundo preto para blend `Screen`/`Plus`.
   - `sfx/`: 5 efeitos sonoros 48 kHz estéreo (boom, whoosh, chime, riser, pad).
-- `mcp_config.json`: aponta diretamente para `bin/kdenlive-mcp.exe`.
-- `skills/kdenlive/SKILL.md`: fluxo de trabalho recomendado (inclui perguntas objetivas quando `/kdenlive` for chamado com pouco contexto).
+  - `motion/`: biblioteca EffectCraft com templates `.ecproj` (`lower_third_modern`, `title_kinetic_hero`, `callout_badge`), templates paramétricos reutilizáveis `*.ectemplate` e `catalog.json` (catálogo de templates, camadas e parâmetros exposto via `kdenlive://motion-catalog`).
+- `mcp_config.json`: configuração **portável** do servidor `kdenlive` (`"./bin/kdenlive-mcp.exe"`, sem caminhos pessoais hardcoded).
+- `scripts/build-and-sync.ps1`: compila, testa, sincroniza `bin/`, `assets/` (incluindo `assets/motion/*.ecproj`, `*.ectemplate` e `catalog.json`) e `skills/` para o plugin instalado, limpa backups `.old` desbloqueados e opcionalmente configura o servidor paralelo `effectcraft` (`-ConfigureEffectCraft`).
+- `skills/kdenlive/SKILL.md`: fluxo de trabalho recomendado (inclui perguntas objetivas em pedidos ambíguos, matriz de decisão Dual-MCP `kdenlive_kdenlive` vs `kdenlive_effectcraft` e workflow Draft → Master).
 
-## 64 ferramentas disponíveis
+## Configuração Dual-MCP (Habilitar servidor paralelo `effectcraft`)
 
-- **Ambiente e presets:** `kdenlive_check_environment`, `kdenlive_list_presets`
-- **Projeto, validação, histórico e batch:** `kdenlive_create_project` (suporta `match_media`), `kdenlive_auto_project_from_media`, `kdenlive_inspect_project` (suporta `summary_only`, `track`, `include_entries`), `kdenlive_validate_project`, `kdenlive_batch_edit` (transação atômica com rollback), `kdenlive_undo`, `kdenlive_list_snapshots`, `kdenlive_add_track`, `kdenlive_remove_track`, `kdenlive_set_track_state`, `kdenlive_add_marker`, `kdenlive_remove_marker`, `kdenlive_export_chapters`
-- **Mídia, proxies e análise:** `kdenlive_probe_media` (inclui rotação/dimensões efetivas), `kdenlive_probe_batch`, `kdenlive_import_media`, `kdenlive_detect_silence`, `kdenlive_detect_scenes`, `kdenlive_analyze_audio`, `kdenlive_normalize_audio`, `kdenlive_detect_beats`, `kdenlive_generate_proxy`, `kdenlive_swap_proxy`, `kdenlive_stabilize_video`
-- **Edição de timeline (com `linked_tracks`/`auto_link` A/V):** `kdenlive_add_clip`, `kdenlive_trim_clip`, `kdenlive_split_clip`, `kdenlive_move_clip`, `kdenlive_remove_clip`, `kdenlive_add_gap`, `kdenlive_auto_cut_silence`
-- **Biblioteca de efeitos e assets:** `kdenlive_list_effects`, `kdenlive_inspect_effect`, `kdenlive_list_assets`, `kdenlive_apply_effect_preset`, `kdenlive_apply_lut`, `kdenlive_add_overlay`, `kdenlive_add_sfx`
-- **Texto, legendas, VFX, movimento, áudio e transições:** `kdenlive_add_title`, `kdenlive_update_title`, `kdenlive_import_subtitles`, `kdenlive_add_styled_subtitles` (ASS Reels/Shorts/Cinema/Karaoke), `kdenlive_add_chroma_key` (chroma key + despill), `kdenlive_add_filter`, `kdenlive_update_filter`, `kdenlive_remove_filter`, `kdenlive_add_keyframes`, `kdenlive_apply_ken_burns`, `kdenlive_add_fade`, `kdenlive_transform_clip` (PiP/split-screen), `kdenlive_duck_audio` (ducking automático), `kdenlive_add_speed`, `kdenlive_add_transition` (aceita índice ou nome de faixa), `kdenlive_remove_transition`, `kdenlive_add_cross_transition` (incl. ping-pong `V2 -> V1`)
-- **Operações rápidas FFmpeg e saída:** `kdenlive_lossless_cut`, `kdenlive_extract_audio`, `kdenlive_render_preview`, `kdenlive_render_contact_sheet`, `kdenlive_generate_filmstrip`, `kdenlive_export_video` (GPU QSV/NVENC/AMF/VAAPI/VideoToolbox + exportação parcial `in_tc`/`out_tc`), `kdenlive_open_in_app`
+O `mcp_config.json` do repositório permanece propositalmente portável (`"./bin/kdenlive-mcp.exe"`). Para habilitar também o servidor MCP nativo do **EffectCraft** (`effectcraft-cli mcp --headless --gpu`) no plugin instalado do Antigravity com sandbox seguro:
+
+```powershell
+# Compila, testa, sincroniza o plugin e configura Dual-MCP (kdenlive + effectcraft)
+.\scripts\build-and-sync.ps1 -ConfigureEffectCraft
+
+# Opcional: adicionar pastas extras de saída ou leitura autorizadas para o EffectCraft
+.\scripts\build-and-sync.ps1 -ConfigureEffectCraft -ExtraWriteRoots "D:\Projetos\Videos" -ExtraReadRoots "D:\Assets"
+```
+
+O que `-ConfigureEffectCraft` faz com segurança:
+1. Localiza automaticamente `effectcraft-cli.exe` (`$env:EFFECTCRAFT_CLI`, `PATH`, `%LOCALAPPDATA%\Programs\ArtCraft\EffectCraft`, `%LOCALAPPDATA%\EffectCraft` ou `C:\Program Files\ArtCraft\EffectCraft`).
+2. Cria backup `mcp_config.json.bak` antes de alterar o `mcp_config.json` do plugin instalado.
+3. Configura roots seguros (`--automation-write-root` para `<RepoRoot>/edits`, `<UserProfile>/Videos`, `<Temp>` + `-ExtraWriteRoots` e `--automation-read-root` para `<UserProfile>`, `-ExtraReadRoots` e bibliotecas habilitadas em `~/.kdenlive-mcp/libraries.json`), **nunca** expondo a raiz do código-fonte (`C:/Kdenlive-MCP`) como `--automation-write-root`.
+4. Sem `-ConfigureEffectCraft`, o script continua preservando integralmente o `mcp_config.json` local do plugin.
+
+## 81 ferramentas disponíveis
+
+- **Ambiente e presets (2):** `kdenlive_check_environment`, `kdenlive_list_presets`
+- **Projeto, validação, histórico e batch (13):** `kdenlive_create_project` (suporta `match_media`), `kdenlive_auto_project_from_media`, `kdenlive_inspect_project` (suporta `summary_only`, `track`, `include_entries`), `kdenlive_validate_project`, `kdenlive_batch_edit` (transação atômica com rollback), `kdenlive_undo`, `kdenlive_list_snapshots`, `kdenlive_add_track`, `kdenlive_remove_track`, `kdenlive_set_track_state`, `kdenlive_add_marker`, `kdenlive_remove_marker`, `kdenlive_export_chapters`
+- **Mídia, proxies e análise (11):** `kdenlive_probe_media` (inclui rotação/dimensões efetivas), `kdenlive_probe_batch`, `kdenlive_import_media`, `kdenlive_detect_silence`, `kdenlive_detect_scenes`, `kdenlive_analyze_audio`, `kdenlive_normalize_audio`, `kdenlive_detect_beats`, `kdenlive_generate_proxy`, `kdenlive_swap_proxy`, `kdenlive_stabilize_video`
+- **Edição de timeline com `linked_tracks`/`auto_link` A/V (7):** `kdenlive_add_clip`, `kdenlive_trim_clip`, `kdenlive_split_clip`, `kdenlive_move_clip`, `kdenlive_remove_clip`, `kdenlive_add_gap`, `kdenlive_auto_cut_silence`
+- **Biblioteca de efeitos e assets (7):** `kdenlive_list_effects`, `kdenlive_inspect_effect`, `kdenlive_list_assets`, `kdenlive_apply_effect_preset`, `kdenlive_apply_lut`, `kdenlive_add_overlay`, `kdenlive_add_sfx`
+- **Texto, legendas, VFX, movimento, áudio e transições (17):** `kdenlive_add_title`, `kdenlive_update_title`, `kdenlive_import_subtitles`, `kdenlive_add_styled_subtitles` (ASS Reels/Shorts/Cinema/Karaoke), `kdenlive_add_chroma_key` (chroma key + despill), `kdenlive_add_filter`, `kdenlive_update_filter`, `kdenlive_remove_filter`, `kdenlive_add_keyframes`, `kdenlive_apply_ken_burns`, `kdenlive_add_fade`, `kdenlive_transform_clip` (PiP/split-screen), `kdenlive_duck_audio` (ducking automático), `kdenlive_add_speed`, `kdenlive_add_transition` (aceita índice ou nome de faixa), `kdenlive_remove_transition`, `kdenlive_add_cross_transition` (incl. ping-pong `V2 -> V1`)
+- **Operações rápidas FFmpeg e saída (7):** `kdenlive_lossless_cut`, `kdenlive_extract_audio`, `kdenlive_render_preview`, `kdenlive_render_contact_sheet`, `kdenlive_generate_filmstrip`, `kdenlive_export_video` (GPU QSV/NVENC/AMF/VAAPI/VideoToolbox + exportação parcial `in_tc`/`out_tc`), `kdenlive_open_in_app`
+- **Ponte EffectCraft Motion Graphics — Dynamic Link editável (9):**
+  - `kdenlive_inspect_effectcraft`: inspeciona composições, camadas e propriedades via `effectcraft-cli`.
+  - `kdenlive_render_effectcraft`: renderiza templates `assets/motion/`, `.ecproj`, `.ectemplate`, `builtin:<id>` ou scripts JSX em ProRes 4444 RGBA (`format="prores"` recomendado para alpha confiável no MLT) ou prévia PNG inline (`preview_times_s` + `return_image=true`).
+  - `kdenlive_add_motion_graphic`: renderiza com cache por hash em `.<projeto>.motion_cache/`, suporta `fit_mode="auto"` e `quality="draft"`/`"best"`, e insere direto em `V2+` no FPS exato do projeto com metadados editáveis.
+  - `kdenlive_list_motion_graphics`: lista todos os motion graphics inseridos no `.kdenlive`, seus parâmetros, qualidade (`draft`/`best`) e arquivos em cache.
+  - `kdenlive_update_motion_graphic`: edita textos/propriedades ou promove Draft → Master (`quality="best"`, `resolution="full"`) in-place preservando a timeline.
+  - `kdenlive_clean_motion_cache`: limpa arquivos órfãos ou expirados de `.<projeto>.motion_cache/` (com suporte a `dry_run`).
+  - `kdenlive_add_stinger_transition`: insere transição stinger animada com transparência sincronizada ao ponto de corte entre clipes.
+  - `kdenlive_sync_motion_graphics`: posiciona motion graphics em lote a partir de marcadores (`markers`), batidas (`beats`) ou legendas (`subtitles`).
+  - `kdenlive_create_effectcraft_template`: empacota composições/scripts em templates `.ectemplate` reutilizáveis.
+- **Bibliotecas Locais, Sandbox EffectCraft & Provedores Externos Opcionais (8):**
+  - `kdenlive_add_library` / `kdenlive_remove_library`: registra ou remove pastas locais de assets em `~/.kdenlive-mcp/libraries.json` (13 categorias com varredura recursiva, auto-tags e suporte a `library.json` / `KDENLIVE_LIBRARY_PATHS`; nunca apaga arquivos do disco).
+  - `kdenlive_list_libraries` / `kdenlive_search_library` / `kdenlive_sync_library`: lista bibliotecas ativas (incluindo pastas nativas do Kdenlive/EffectCraft), busca ranqueada/paginada por texto, categoria, tag, extensão ou proporção e reindexa o cache incremental JSON.
+  - `kdenlive_stage_asset`: faz staging seguro (`hard_link` no mesmo volume ou cópia deduplicada preservando texturas/buffers de `.gltf`) para uso no servidor MCP sandboxed do EffectCraft.
+  - `kdenlive_fetch_asset`: busca/baixa assets de provedores oficiais *zero-auth* opt-in (**desligados por padrão** em `libraries.json`: `kde_store`, `polyhaven`, `ambientcg`, `fontsource`, `openverse`, `noto_lottie`), com allowlist HTTPS em todos os redirects, validação por magic bytes, filtro comercial padrão e sidecar `.meta.json`.
+  - `kdenlive_export_credits`: gera `CREDITS.md` e `credits.json` automaticamente separando atribuições obrigatórias de domínio público (`CC0`/`OFL`).
+
+## MCP Resources & Prompts
+
+- **Resources (`resources/list`, `resources/read`):**
+  - `kdenlive://presets` — presets de projeto e exportação.
+  - `kdenlive://assets` — LUTs, lumas, overlays, SFX, presets de efeitos, modelos 3D, Lottie, fontes, títulos e motion templates de todas as bibliotecas ativas.
+  - `kdenlive://libraries` — registro de bibliotecas locais, pastas nativas Kdenlive/EffectCraft, diagnóstico de sandbox e status dos provedores externos.
+  - `kdenlive://motion-catalog` — catálogo completo de templates `assets/motion/` (`.ecproj`, `.ectemplate`, `catalog.json`) e `builtin:*` com nomes exatos de camadas (ex.: `callout_badge` usa `Label`/`Value`).
+  - `kdenlive://effectcraft-jsx-cookbook` — receitas prontas de scripts JSX com `KDENLIVE_WIDTH`, `KDENLIVE_HEIGHT`, `KDENLIVE_FPS` e `KDENLIVE_DURATION`.
+- **Prompts (`prompts/list`, `prompts/get`):**
+  - `edit-reels`, `clean-podcast`, `cinematic-grade`, `motion-graphics`, `youtube-graphics-pack`, `reels-viral-graphics`.
+
+## Novidades na v0.10.0 (Bibliotecas Locais Multi-Root, Staging 3D/EffectCraft & Provedores Externos Opcionais)
+
+- **Sistema de Bibliotecas Locais (`server-rs/src/library/`):** suporte a múltiplas pastas locais (`~/.kdenlive-mcp/libraries.json` + `KDENLIVE_LIBRARY_PATHS`), auto-descoberta nativa de pastas do Kdenlive e EffectCraft, varredura recursiva em 13 categorias (`model`, `motion`, `lottie`, `aep`, `lut`, `luma`, `overlay`, `sfx`, `music`, `font`, `footage`, `title`, `preset`), índice JSON incremental e 8 novas ferramentas MCP (**81 ferramentas + 5 Resources**).
+- **Staging seguro para EffectCraft + Sync de `--automation-read-root`:** `kdenlive_stage_asset` (com suporte a texturas/buffers de `.gltf` e proteção anti-traversal) e leitura automática de `libraries.json` em `scripts/build-and-sync.ps1 -ConfigureEffectCraft`.
+- **Provedores Externos Opcionais (Onda 1 zero-auth, 100% offline por padrão):** `kde_store`, `polyhaven`, `ambientcg`, `fontsource`, `openverse` e `noto_lottie` com duplo opt-in (feature Cargo `external-providers` + `providers.enabled=false` em runtime), zero dependências C/CMake extras, allowlist HTTPS com validação de redirects, magic bytes, cache de busca 24h e `kdenlive_export_credits` (`CREDITS.md`/`credits.json`).
+- **Correções técnicas:** `sort_tractor_transitions()` mantendo `b_track=1` antes de `b_track>=2` após `kdenlive_add_cross_transition`, e limpeza automática de arquivos irmãos `..kdenlive_working_*.ecproj.lock` no `TempFileGuard`.
+
+## Novidades na v0.9.0 (Dynamic Link Editável, Ciclo de Vida EffectCraft & Dual-MCP)
+
+- **6 novas ferramentas de ciclo de vida EffectCraft (`effectcraft_lifecycle.rs`), totalizando 73 ferramentas:**
+  - `kdenlive_list_motion_graphics` e `kdenlive_update_motion_graphic` (Dynamic Link editável com metadados persistentes no `.kdenlive`, permitindo alterar textos/cores e promover `draft` → `best` in-place).
+  - `kdenlive_clean_motion_cache` (gerenciamento de cache por hash em `.<projeto>.motion_cache/`).
+  - `kdenlive_add_stinger_transition` (transições stinger RGBA sincronizadas no ponto de corte).
+  - `kdenlive_sync_motion_graphics` (inserção automática em lote por markers, beats ou subtitles).
+  - `kdenlive_create_effectcraft_template` (criação de templates `.ectemplate` reutilizáveis).
+- **Biblioteca `assets/motion/` expandida + Resources/Prompts:** novos templates `.ectemplate`, `catalog.json`, MCP Resources `kdenlive://motion-catalog` e `kdenlive://effectcraft-jsx-cookbook`, e Prompts `youtube-graphics-pack` e `reels-viral-graphics`.
+- **Configuração Dual-MCP automatizada:** `scripts/build-and-sync.ps1 -ConfigureEffectCraft` (com `-ExtraWriteRoots`, backup `.bak` e sandbox seguro bloqueando a raiz do repositório) + matriz de decisão Dual-MCP em `SKILL.md`.
+
+## Novidades na v0.8.5 (Workflow Draft → Master, `fit_mode="auto"` & Prévia Multi-Frame)
+
+- **Workflow rápido Draft → Master:** `kdenlive_render_effectcraft` e `kdenlive_add_motion_graphic` suportam `quality="draft"`, `resolution="half"` e `preview_times_s=[...]` com `return_image=true` para validar rapidamente layout/texto antes do render Master (`quality="best"`, `resolution="full"`).
+- **Ajuste automático de proporção (`fit_mode="auto"`):** adapta composições de motion graphics quando a resolução do template difere do projeto `.kdenlive`, sem distorções.
+- **Suporte ampliado a templates e cache por hash:** suporte unificado a `.ecproj`, `.ectemplate` e `builtin:<id>`, evitando re-renders redundantes quando os parâmetros não mudam.
+
+## Novidades na v0.8.1 (Hardening EffectCraft & Confiabilidade de Canal Alpha)
+
+- **Alpha confiável no MLT/Kdenlive:** padronização de `format="prores"` (ProRes 4444 RGBA) como formato recomendado para composições transparentes (contornando limitações de decodificação alpha do `vp9` nativo no MLT).
+- **Catálogo de camadas verificado & melhorias de sincronização:** documentação explícita das camadas exatas dos templates (ex.: `callout_badge` usa `Label`/`Value`) e limpeza aprimorada de arquivos `.old` durante sincronização do plugin.
+
+## Novidades na v0.8.0 (Ponte EffectCraft Motion Graphics — "Dynamic Link" Open-Source em Rust)
+
+- **Detecção automática do EffectCraft (`kdenlive_check_environment`):** localiza `effectcraft-cli` e `effectcraft` em `EFFECTCRAFT_CLI`, `PATH`, `%LOCALAPPDATA%\EffectCraft` (incluindo subpastas portáteis), `%LOCALAPPDATA%\Programs\ArtCraft\EffectCraft`, `Program Files\ArtCraft\EffectCraft`, macOS e Linux, expondo `ready_for_effectcraft_motion`.
+- **Biblioteca `assets/motion/`:** 3 templates animados prontos (`lower_third_modern.ecproj`, `title_kinetic_hero.ecproj`, `callout_badge.ecproj`), listados automaticamente em `kdenlive_list_assets` e `kdenlive_inspect_effectcraft`.
+- **3 novas ferramentas de motion graphics com transparência RGBA:**
+  - `kdenlive_inspect_effectcraft`: inspeciona composições, camadas e propriedades via `effectcraft-cli info` / `props`.
+  - `kdenlive_render_effectcraft`: renderiza headless `.ecproj`, templates `assets/motion/`, `.ectemplate` ou scripts JS estilo After Effects (`script`) em ProRes 4444 RGBA (`yuva444p12le`), WebM ou prévia PNG inline (`return_image=true`), com `text_overrides`, `property_overrides`, progresso MCP em tempo real (`--progress`), cancelamento cooperativo e fallback automático GPU → CPU.
+  - `kdenlive_add_motion_graphic`: lê resolução e FPS do `.kdenlive`, injeta `KDENLIVE_WIDTH`/`KDENLIVE_HEIGHT`/`KDENLIVE_FPS` em scripts JSX, renderiza em ProRes 4444 RGBA em `.<projeto>.motion_cache/`, importa na timeline (`V2+`) com `blend_mode="normal"` (alpha-over real) e salva snapshot de undo.
+- **Prompt MCP `motion-graphics`:** novo prompt pronto para workflows combinados Kdenlive + EffectCraft.
 
 ## Novidades na v0.7.2 (Zero frames quadriculados no fim do vídeo)
 

@@ -1,12 +1,16 @@
 [package]
 name = "kdenlive-mcp"
-version = "0.7.2"
+version = "0.10.0"
 edition = "2021"
-description = "Native Rust MCP server for programmatic Kdenlive (.kdenlive / MLT XML) video editing, hardware-accelerated export, lossless cutting, and media analysis."
+description = "Native Rust MCP server for programmatic Kdenlive (.kdenlive / MLT XML) video editing, EffectCraft motion graphics, local/external asset libraries, hardware-accelerated export, lossless cutting, and media analysis."
 
 [[bin]]
 name = "kdenlive-mcp"
 path = "src/main.rs"
+
+[features]
+default = ["external-providers"]
+external-providers = []
 
 [dependencies]
 quick-xml = "0.37"

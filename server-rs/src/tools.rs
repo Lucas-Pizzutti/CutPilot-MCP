@@ -1,3 +1,12 @@
+use crate::effectcraft::{
+    add_motion_graphic_in_project, effectcraft_tool_schemas, inspect_effectcraft_op,
+    render_effectcraft_op,
+};
+use crate::effectcraft_lifecycle::{
+    add_stinger_transition_in_project, clean_motion_cache_op, create_effectcraft_template_op,
+    effectcraft_lifecycle_tool_schemas, list_motion_graphics_op, sync_motion_graphics_in_project,
+    update_motion_graphic_in_project,
+};
 use crate::effects::{
     analyze_audio, detect_beats, escape_ffmpeg_filter_path, inspect_effect, list_assets,
     list_effects, load_presets_json, render_contact_sheet, resolve_asset_file, scale_preset_params,
@@ -129,7 +138,7 @@ pub fn select_video_dimensions(vs: &Value) -> (Option<u32>, Option<u32>) {
     (w, h)
 }
 
-fn parse_blend_mode(mode: &str) -> i32 {
+pub(crate) fn parse_blend_mode(mode: &str) -> i32 {
     match mode.trim().to_lowercase().as_str() {
         "normal" | "sourceover" | "over" => 0,
         "plus" | "add" | "additive" => 12,
@@ -189,6 +198,25 @@ pub(crate) fn push_filter_to_target_frames(
     Ok((pl_id, flt_id))
 }
 
+pub(crate) fn parse_optional_tc_range(args: &Value, fps: f64) -> AppResult<(Option<f64>, Option<f64>)> {
+    let in_s = args
+        .get("in_tc")
+        .filter(|v| !v.is_null())
+        .map(|v| parse_time_value(Some(v), fps));
+    let out_s = args
+        .get("out_tc")
+        .filter(|v| !v.is_null())
+        .map(|v| parse_time_value(Some(v), fps));
+    if let (Some(i), Some(o)) = (in_s, out_s) {
+        if o < i {
+            return Err(AppError::invalid_arg(format!(
+                "out_tc ({o:.3}s) não pode ser menor que in_tc ({i:.3}s)."
+            )));
+        }
+    }
+    Ok((in_s, out_s))
+}
+
 pub(crate) fn push_filter_to_target(
     proj: &mut MltProject,
     track: &str,
@@ -200,7 +228,7 @@ pub(crate) fn push_filter_to_target(
 ) -> AppResult<(String, String)> {
     let fps = proj.fps();
     let in_f = in_s.map(|s| seconds_to_frames(s, fps));
-    let out_f = out_s.map(|s| seconds_to_frames(s, fps));
+    let out_f = out_s.map(|s| exclusive_end_to_inclusive_out(in_f.unwrap_or(0), s, fps));
     push_filter_to_target_frames(proj, track, entry_idx_opt, service, params, in_f, out_f)
 }
 
@@ -233,7 +261,7 @@ fn resolve_tractor_index_arg(proj: &MltProject, args: &Value, key: &str) -> AppR
     )))
 }
 
-fn import_media_internal(
+pub(crate) fn import_media_internal(
     proj: &mut MltProject,
     media_path: &str,
     duration_override: Option<f64>,
@@ -408,7 +436,7 @@ fn add_title_internal(
     Ok(resp)
 }
 
-fn append_clip_entry(
+pub(crate) fn append_clip_entry(
     proj: &mut MltProject,
     pl_id: &str,
     producer_id: &str,
@@ -705,6 +733,10 @@ fn is_project_mutation_tool(name: &str) -> bool {
             | "kdenlive_add_chroma_key"
             | "kdenlive_add_styled_subtitles"
             | "kdenlive_swap_proxy"
+            | "kdenlive_add_motion_graphic"
+            | "kdenlive_update_motion_graphic"
+            | "kdenlive_add_stinger_transition"
+            | "kdenlive_sync_motion_graphics"
     )
 }
 
@@ -1125,15 +1157,7 @@ fn dispatch_project_op(proj: &mut MltProject, name: &str, args: &Value) -> AppRe
             let allow_letterbox = opt_bool(args, "allow_letterbox", false);
             let empty_map = serde_json::Map::new();
             let params = args.get("params").and_then(Value::as_object).unwrap_or(&empty_map);
-            let in_s = args.get("in_tc").filter(|v| !v.is_null()).map(|v| parse_time_value(Some(v), fps));
-            let out_s = args.get("out_tc").filter(|v| !v.is_null()).map(|v| parse_time_value(Some(v), fps));
-            if let (Some(i), Some(o)) = (in_s, out_s) {
-                if o < i {
-                    return Err(AppError::invalid_arg(format!(
-                        "out_tc ({o:.3}s) não pode ser menor que in_tc ({i:.3}s)."
-                    )));
-                }
-            }
+            let (in_s, out_s) = parse_optional_tc_range(args, fps)?;
             let entry_idx_opt = args.get("entry_index").and_then(Value::as_u64).map(|v| v as usize);
 
             let (pl_id, flt_id) = push_filter_to_target(proj, track, entry_idx_opt, service, params, in_s, out_s)?;
@@ -1203,8 +1227,7 @@ fn dispatch_project_op(proj: &mut MltProject, name: &str, args: &Value) -> AppRe
             let track = opt_str(args, "track").unwrap_or("V1");
             let entry_idx_opt = args.get("entry_index").and_then(Value::as_u64).map(|v| v as usize);
             let intensity = opt_f64(args, "intensity", 1.0);
-            let in_s = args.get("in_tc").map(|v| parse_time_value(Some(v), fps));
-            let out_s = args.get("out_tc").map(|v| parse_time_value(Some(v), fps));
+            let (in_s, out_s) = parse_optional_tc_range(args, fps)?;
 
             let (_, presets_doc) = load_presets_json(opt_str(args, "assets_dir"))?;
             let preset_def = presets_doc
@@ -1246,8 +1269,7 @@ fn dispatch_project_op(proj: &mut MltProject, name: &str, args: &Value) -> AppRe
             let interp = opt_str(args, "interp").unwrap_or("tetrahedral");
             let track = opt_str(args, "track").unwrap_or("V1");
             let entry_idx_opt = args.get("entry_index").and_then(Value::as_u64).map(|v| v as usize);
-            let in_s = args.get("in_tc").map(|v| parse_time_value(Some(v), fps));
-            let out_s = args.get("out_tc").map(|v| parse_time_value(Some(v), fps));
+            let (in_s, out_s) = parse_optional_tc_range(args, fps)?;
 
             let mut params = serde_json::Map::new();
             params.insert("av.file".to_string(), json!(escape_ffmpeg_filter_path(&lut_path)));
@@ -1482,15 +1504,16 @@ fn dispatch_project_op(proj: &mut MltProject, name: &str, args: &Value) -> AppRe
             let max_s = dedup_pairs.last().map(|(f, _)| frames_to_seconds(*f, fps));
 
             let base_s = frames_to_seconds(base_frame, fps);
-            let filter_in_s = if let Some(v) = args.get("in_tc") {
-                Some(base_s + parse_time_value(Some(v), fps))
+            let (raw_in_s, raw_out_s) = parse_optional_tc_range(args, fps)?;
+            let filter_in_s = if let Some(v) = raw_in_s {
+                Some(base_s + v)
             } else if clip_to_keyframes {
                 min_s
             } else {
                 None
             };
-            let filter_out_s = if let Some(v) = args.get("out_tc") {
-                Some(base_s + parse_time_value(Some(v), fps))
+            let filter_out_s = if let Some(v) = raw_out_s {
+                Some(base_s + v)
             } else if clip_to_keyframes {
                 max_s
             } else {
@@ -1681,8 +1704,15 @@ fn dispatch_project_op(proj: &mut MltProject, name: &str, args: &Value) -> AppRe
             let b_track = resolve_tractor_index_arg(proj, args, "b_track")?.ok_or_else(|| {
                 AppError::invalid_arg("Parâmetro obrigatório ausente: 'b_track' (índice inteiro ou nome da faixa).")
             })?;
-            let in_f = seconds_to_frames(parse_time_value(args.get("in_tc"), fps), fps);
-            let out_f = seconds_to_frames(parse_time_value(args.get("out_tc"), fps), fps).max(in_f);
+            let in_s = parse_time_value(args.get("in_tc"), fps);
+            let out_s = parse_time_value(args.get("out_tc"), fps);
+            if out_s < in_s {
+                return Err(AppError::invalid_arg(format!(
+                    "out_tc ({out_s:.3}s) não pode ser menor que in_tc ({in_s:.3}s)."
+                )));
+            }
+            let in_f = seconds_to_frames(in_s, fps);
+            let out_f = exclusive_end_to_inclusive_out(in_f, out_s, fps);
             let tr_id = format!("transition_{}", &Uuid::new_v4().simple().to_string()[..8]);
 
             let mut tr = XmlElement::with_attrs(
@@ -1713,6 +1743,7 @@ fn dispatch_project_op(proj: &mut MltProject, name: &str, args: &Value) -> AppRe
             if let Some(XmlNode::Element(main_tr)) = proj.root.children.get_mut(main_idx) {
                 main_tr.push_child(tr);
             }
+            proj.sort_tractor_transitions();
             Ok(json!({
                 "status": "transition_added",
                 "transition_id": tr_id,
@@ -1857,6 +1888,7 @@ fn dispatch_project_op(proj: &mut MltProject, name: &str, args: &Value) -> AppRe
             if let Some(XmlNode::Element(main_tr)) = proj.root.children.get_mut(main_idx) {
                 main_tr.push_child(tr);
             }
+            proj.sort_tractor_transitions();
 
             let include_audio = opt_bool(args, "include_audio", true);
             let mut audio_added = false;
@@ -1919,6 +1951,23 @@ fn dispatch_project_op(proj: &mut MltProject, name: &str, args: &Value) -> AppRe
             }))
         }
 
+        "kdenlive_add_motion_graphic" => {
+            let proj_path = norm_path(&proj.path);
+            add_motion_graphic_in_project(proj, &proj_path, args)
+        }
+        "kdenlive_update_motion_graphic" => {
+            let proj_path = norm_path(&proj.path);
+            update_motion_graphic_in_project(proj, &proj_path, args)
+        }
+        "kdenlive_add_stinger_transition" => {
+            let proj_path = norm_path(&proj.path);
+            add_stinger_transition_in_project(proj, &proj_path, args)
+        }
+        "kdenlive_sync_motion_graphics" => {
+            let proj_path = norm_path(&proj.path);
+            sync_motion_graphics_in_project(proj, &proj_path, args)
+        }
+
         other => Err(AppError::invalid_arg(format!(
             "Operação '{other}' não é suportada para mutação direta em projeto."
         ))),
@@ -1926,7 +1975,7 @@ fn dispatch_project_op(proj: &mut MltProject, name: &str, args: &Value) -> AppRe
 }
 
 // ---------------------------------------------------------------------------
-// Dispatcher for all 64 MCP tools
+// Dispatcher for all 73 MCP tools
 // ---------------------------------------------------------------------------
 
 pub fn dispatch(name: &str, args: &Value) -> AppResult<Value> {
@@ -1941,7 +1990,14 @@ pub fn dispatch(name: &str, args: &Value) -> AppResult<Value> {
         // 1. Environment & Presets
         "kdenlive_check_environment" => {
             let refresh = opt_bool(args, "refresh", false);
-            Ok(serde_json::to_value(detect_environment_cached(refresh))?)
+            let mut val = serde_json::to_value(detect_environment_cached(refresh))?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "libraries".to_string(),
+                    crate::library::environment_libraries_summary(),
+                );
+            }
+            Ok(val)
         }
         "kdenlive_list_presets" => Ok(list_presets_json()),
 
@@ -2352,12 +2408,29 @@ pub fn dispatch(name: &str, args: &Value) -> AppResult<Value> {
             )
         }
 
+        // 6. EffectCraft Motion Graphics Bridge & Dynamic Link Lifecycle
+        "kdenlive_inspect_effectcraft" => inspect_effectcraft_op(args),
+        "kdenlive_render_effectcraft" => render_effectcraft_op(args),
+        "kdenlive_list_motion_graphics" => list_motion_graphics_op(args),
+        "kdenlive_clean_motion_cache" => clean_motion_cache_op(args),
+        "kdenlive_create_effectcraft_template" => create_effectcraft_template_op(args),
+
+        // 7. Local & Optional External Asset Libraries
+        "kdenlive_add_library" => crate::library::tool_add_library(args),
+        "kdenlive_remove_library" => crate::library::tool_remove_library(args),
+        "kdenlive_list_libraries" => crate::library::tool_list_libraries(args),
+        "kdenlive_search_library" => crate::library::tool_search_library(args),
+        "kdenlive_sync_library" => crate::library::tool_sync_library(args),
+        "kdenlive_stage_asset" => crate::library::tool_stage_asset(args),
+        "kdenlive_fetch_asset" => crate::library::providers::tool_fetch_asset(args),
+        "kdenlive_export_credits" => crate::library::providers::tool_export_credits(args),
+
         other => Err(AppError::invalid_arg(format!("Ferramenta desconhecida: {other}"))),
     }
 }
 
 // ---------------------------------------------------------------------------
-// MCP tool schemas (64 tools)
+// MCP tool schemas (81 tools)
 // ---------------------------------------------------------------------------
 
 pub fn list_tools() -> Value {
@@ -3095,6 +3168,9 @@ pub fn list_tools() -> Value {
     };
     tools.extend(phase2_tool_schemas());
     tools.extend(phase3_tool_schemas());
+    tools.extend(effectcraft_tool_schemas());
+    tools.extend(effectcraft_lifecycle_tool_schemas());
+    tools.extend(crate::library::library_tool_schemas());
     Value::Array(tools)
 }
 

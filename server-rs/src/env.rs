@@ -96,6 +96,55 @@ impl HwEncoders {
         }
         ("libx264", "cpu")
     }
+
+    pub fn recommended_hevc(&self, gpu_names: &[String]) -> Option<&'static str> {
+        if cfg!(target_os = "macos") && self.hevc_videotoolbox {
+            return Some("hevc_videotoolbox");
+        }
+
+        let gpu_lower = gpu_names.join(" ").to_lowercase();
+        let prefer_vt = gpu_lower.contains("apple");
+        let prefer_qsv = gpu_lower.contains("intel") || gpu_lower.contains("arc");
+        let prefer_nvenc = gpu_lower.contains("nvidia")
+            || gpu_lower.contains("geforce")
+            || gpu_lower.contains("rtx")
+            || gpu_lower.contains("gtx");
+        let prefer_amf = gpu_lower.contains("amd") || gpu_lower.contains("radeon");
+
+        if prefer_vt && self.hevc_videotoolbox {
+            return Some("hevc_videotoolbox");
+        }
+        // Prefer discrete GPUs (NVIDIA / AMD) over integrated Intel QSV on hybrid laptops
+        if prefer_nvenc && self.hevc_nvenc {
+            return Some("hevc_nvenc");
+        }
+        if prefer_amf && self.hevc_amf {
+            return Some("hevc_amf");
+        }
+        if prefer_qsv && self.hevc_qsv {
+            return Some("hevc_qsv");
+        }
+        if cfg!(target_os = "linux") && (prefer_amf || prefer_qsv) && self.hevc_vaapi {
+            return Some("hevc_vaapi");
+        }
+
+        if self.hevc_videotoolbox {
+            return Some("hevc_videotoolbox");
+        }
+        if self.hevc_nvenc {
+            return Some("hevc_nvenc");
+        }
+        if self.hevc_amf {
+            return Some("hevc_amf");
+        }
+        if self.hevc_qsv {
+            return Some("hevc_qsv");
+        }
+        if self.hevc_vaapi {
+            return Some("hevc_vaapi");
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,6 +156,8 @@ pub struct EnvReport {
     pub melt: BinaryInfo,
     pub ffmpeg: BinaryInfo,
     pub ffprobe: BinaryInfo,
+    pub effectcraft_cli: BinaryInfo,
+    pub effectcraft_app: BinaryInfo,
     pub gpus: Vec<String>,
     pub hw_encoders_in_ffmpeg: HwEncoders,
     pub recommended_encoder: String,
@@ -115,6 +166,7 @@ pub struct EnvReport {
     pub ready_for_media_probing: bool,
     pub ready_for_ffmpeg_ops: bool,
     pub ready_for_rendering: bool,
+    pub ready_for_effectcraft_motion: bool,
     pub install_hint: Option<String>,
 }
 
@@ -184,8 +236,187 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
     None
 }
 
+fn candidate_effectcraft_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if cfg!(windows) {
+        if let Ok(local) = env::var("LOCALAPPDATA") {
+            let l = PathBuf::from(&local);
+            let roots = [
+                l.join("EffectCraft"),
+                l.join("Programs").join("ArtCraft").join("EffectCraft"),
+                l.join("ArtCraft").join("EffectCraft"),
+            ];
+            for r in roots {
+                dirs.push(r.clone());
+                if let Ok(rd) = std::fs::read_dir(&r) {
+                    for entry in rd.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            dirs.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "USERPROFILE"] {
+            if let Ok(base) = env::var(var) {
+                let p = PathBuf::from(base);
+                dirs.push(p.join("ArtCraft").join("EffectCraft"));
+                dirs.push(p.join("EffectCraft"));
+            }
+        }
+        dirs.push(PathBuf::from("C:/EffectCraft"));
+    } else if cfg!(target_os = "macos") {
+        dirs.push(PathBuf::from("/Applications/EffectCraft.app/Contents/MacOS"));
+        if let Ok(home) = env::var("HOME") {
+            dirs.push(PathBuf::from(&home).join("Applications/EffectCraft.app/Contents/MacOS"));
+            dirs.push(PathBuf::from(&home).join(".local/bin"));
+        }
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    } else {
+        dirs.push(PathBuf::from("/usr/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        if let Ok(home) = env::var("HOME") {
+            dirs.push(PathBuf::from(&home).join(".local/bin"));
+            dirs.push(PathBuf::from(&home).join(".cargo/bin"));
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(bin_dir) = exe.parent() {
+            dirs.push(bin_dir.to_path_buf());
+        }
+    }
+    dirs
+}
+
+pub fn find_effectcraft_binary(name: &str) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        if name.to_ascii_lowercase().ends_with(".exe") {
+            name.to_string()
+        } else {
+            format!("{name}.exe")
+        }
+    } else {
+        name.to_string()
+    };
+
+    let env_key = match name {
+        "effectcraft-cli" => Some("EFFECTCRAFT_CLI"),
+        "effectcraft" => Some("EFFECTCRAFT_APP"),
+        _ => None,
+    };
+    if let Some(key) = env_key {
+        if let Ok(raw) = env::var(key) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.is_file() {
+                    return Some(p);
+                }
+                if p.is_dir() {
+                    let cand = p.join(&exe_name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let candidate = dir.join(&exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    for dir in candidate_effectcraft_dirs() {
+        if !dir.is_dir() {
+            continue;
+        }
+        let candidate = dir.join(&exe_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn find_sibling_binary(reference: &Path, name: &str) -> Option<PathBuf> {
+    let dir = reference.parent()?;
+    let exe_names: Vec<String> = if cfg!(windows) {
+        vec![format!("{name}.exe"), name.to_string()]
+    } else {
+        vec![name.to_string()]
+    };
+    for exe in &exe_names {
+        let candidate = dir.join(exe);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn path_to_string(p: &Option<PathBuf>) -> Option<String> {
     p.as_ref().map(|x| x.to_string_lossy().replace('\\', "/"))
+}
+
+const MAX_CAPTURED_STDERR_BYTES: usize = 512 * 1024;
+const MAX_CAPTURED_STDOUT_BYTES: usize = 128 * 1024 * 1024;
+const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
+
+fn append_capped_tail(buf: &mut Vec<u8>, data: &[u8], max_bytes: usize) {
+    if max_bytes == 0 {
+        return;
+    }
+    if data.len() >= max_bytes {
+        buf.clear();
+        buf.extend_from_slice(&data[data.len() - max_bytes..]);
+        return;
+    }
+    buf.extend_from_slice(data);
+    if buf.len() > max_bytes.saturating_mul(2) {
+        let drop_n = buf.len() - max_bytes;
+        buf.drain(..drop_n);
+    }
+}
+
+fn finalize_capped_tail(buf: &mut Vec<u8>, max_bytes: usize) {
+    if buf.len() > max_bytes {
+        let drop_n = buf.len() - max_bytes;
+        buf.drain(..drop_n);
+    }
+}
+
+fn kill_process_tree(child: &mut std::process::Child) {
+    #[cfg(any(windows, unix))]
+    let pid = child.id().to_string();
+    #[cfg(windows)]
+    {
+        use std::process::Stdio;
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        use std::process::Stdio;
+        let _ = Command::new("pkill")
+            .args(["-KILL", "-P", &pid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 enum CancellableOutcome {
@@ -223,15 +454,24 @@ where
         Ok(c) => c,
         Err(e) => return CancellableOutcome::IoError(e),
     };
-    let mut stdout_pipe = child.stdout.take();
+    let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
     std::thread::scope(|scope| {
         let out_handle = scope.spawn(move || {
             let mut buf = Vec::new();
-            if let Some(ref mut r) = stdout_pipe {
-                let _ = r.read_to_end(&mut buf);
+            if let Some(mut r) = stdout_pipe {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match r.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => append_capped_tail(&mut buf, &chunk[..n], MAX_CAPTURED_STDOUT_BYTES),
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
             }
+            finalize_capped_tail(&mut buf, MAX_CAPTURED_STDOUT_BYTES);
             buf
         });
 
@@ -254,7 +494,7 @@ where
                             break;
                         }
                         Ok(n) => {
-                            all_bytes.extend_from_slice(&chunk[..n]);
+                            append_capped_tail(&mut all_bytes, &chunk[..n], MAX_CAPTURED_STDERR_BYTES);
                             if on_stderr_line.is_some() {
                                 for &b in &chunk[..n] {
                                     if b == b'\n' || b == b'\r' {
@@ -265,7 +505,7 @@ where
                                             }
                                             line_buf.clear();
                                         }
-                                    } else {
+                                    } else if line_buf.len() < MAX_STDERR_LINE_BYTES {
                                         line_buf.push(b);
                                     }
                                 }
@@ -276,6 +516,7 @@ where
                     }
                 }
             }
+            finalize_capped_tail(&mut all_bytes, MAX_CAPTURED_STDERR_BYTES);
             all_bytes
         });
 
@@ -285,23 +526,20 @@ where
                 .map(|f| f.load(Ordering::Relaxed))
                 .unwrap_or(false)
             {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_process_tree(&mut child);
                 break Err(CancellableOutcome::Cancelled);
             }
             match child.try_wait() {
                 Ok(Some(st)) => break Ok(st),
                 Ok(None) => {
                     if start.elapsed() >= timeout {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        kill_process_tree(&mut child);
                         break Err(CancellableOutcome::TimedOut);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(25));
                 }
                 Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_process_tree(&mut child);
                     break Err(CancellableOutcome::IoError(e));
                 }
             }
@@ -422,7 +660,7 @@ fn detect_gpus() -> Vec<String> {
             "-Command",
             "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
         ]);
-        return match run_output_with_timeout(&mut cmd, std::time::Duration::from_secs(5)) {
+        return match run_output_with_timeout(&mut cmd, std::time::Duration::from_secs(10)) {
             Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
                 .lines()
                 .map(str::trim)
@@ -526,9 +764,15 @@ fn detect_environment_uncached() -> EnvReport {
     let melt = find_binary("melt");
     let ffmpeg = find_binary("ffmpeg");
     let ffprobe = find_binary("ffprobe");
+    let effectcraft_cli = find_effectcraft_binary("effectcraft-cli");
+    let effectcraft_app = find_effectcraft_binary("effectcraft");
 
     let gpus = detect_gpus();
-    let hw = detect_hw_encoders(ffmpeg.as_deref());
+    let hw_probe_ffmpeg = melt
+        .as_deref()
+        .and_then(|m| find_sibling_binary(m, "ffmpeg"))
+        .or_else(|| ffmpeg.clone());
+    let hw = detect_hw_encoders(hw_probe_ffmpeg.as_deref());
     let (rec_enc, rec_backend) = hw.recommended_h264(&gpus);
 
     let k_info = BinaryInfo {
@@ -547,6 +791,35 @@ fn detect_environment_uncached() -> EnvReport {
         path: path_to_string(&ffprobe),
         version: ffprobe.as_deref().and_then(|p| run_first_line(p, &["-version"])),
     };
+    let ec_cli_info = BinaryInfo {
+        path: path_to_string(&effectcraft_cli),
+        version: effectcraft_cli.as_deref().and_then(|p| run_first_line(p, &["--version"])),
+    };
+    // Do NOT invoke effectcraft GUI binary with `--version` (WINDOWS_GUI subsystem);
+    // reuse version from sibling effectcraft-cli when located in the same folder.
+    let ec_app_version = match (&effectcraft_app, &effectcraft_cli) {
+        (Some(app_p), Some(cli_p)) => match (app_p.parent(), cli_p.parent()) {
+            (Some(a), Some(b)) => {
+                let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+                let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+                #[cfg(windows)]
+                let same_dir = ca.to_string_lossy().eq_ignore_ascii_case(&cb.to_string_lossy());
+                #[cfg(not(windows))]
+                let same_dir = ca == cb;
+                if same_dir {
+                    ec_cli_info.version.clone()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let ec_app_info = BinaryInfo {
+        path: path_to_string(&effectcraft_app),
+        version: ec_app_version,
+    };
 
     let all_present = kdenlive.is_some() && melt.is_some() && ffmpeg.is_some() && ffprobe.is_some();
     EnvReport {
@@ -557,6 +830,8 @@ fn detect_environment_uncached() -> EnvReport {
         melt: m_info,
         ffmpeg: f_info,
         ffprobe: p_info,
+        effectcraft_cli: ec_cli_info,
+        effectcraft_app: ec_app_info,
         gpus,
         hw_encoders_in_ffmpeg: hw,
         recommended_encoder: rec_enc.to_string(),
@@ -565,6 +840,7 @@ fn detect_environment_uncached() -> EnvReport {
         ready_for_media_probing: ffprobe.is_some(),
         ready_for_ffmpeg_ops: ffmpeg.is_some(),
         ready_for_rendering: melt.is_some(),
+        ready_for_effectcraft_motion: effectcraft_cli.is_some(),
         install_hint: if all_present {
             None
         } else if cfg!(target_os = "windows") {
@@ -796,5 +1072,39 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("step1")), "missing step1 in {lines:?}");
         assert!(lines.iter().any(|l| l.contains("step2")), "missing step2 in {lines:?}");
         assert!(lines.iter().any(|l| l.contains("step3")), "missing step3 in {lines:?}");
+    }
+
+    #[test]
+    fn recommended_hevc_respects_vendor_and_prefers_discrete_gpu() {
+        let mut hw = HwEncoders::none();
+        hw.hevc_qsv = true;
+        hw.hevc_nvenc = true;
+        hw.hevc_amf = true;
+
+        let hybrid_nv = vec![
+            "Intel(R) UHD Graphics".to_string(),
+            "NVIDIA GeForce RTX 4060".to_string(),
+        ];
+        assert_eq!(hw.recommended_hevc(&hybrid_nv), Some("hevc_nvenc"));
+
+        let amd = vec!["AMD Radeon RX 7800 XT".to_string()];
+        assert_eq!(hw.recommended_hevc(&amd), Some("hevc_amf"));
+
+        let intel = vec!["Intel(R) Arc(TM) A770 Graphics".to_string()];
+        assert_eq!(hw.recommended_hevc(&intel), Some("hevc_qsv"));
+
+        let empty_hw = HwEncoders::none();
+        assert_eq!(empty_hw.recommended_hevc(&hybrid_nv), None);
+    }
+
+    #[test]
+    fn append_capped_tail_retains_latest_bytes() {
+        let mut buf = Vec::new();
+        for i in 0u8..20 {
+            append_capped_tail(&mut buf, &[i; 10], 32);
+        }
+        finalize_capped_tail(&mut buf, 32);
+        assert_eq!(buf.len(), 32);
+        assert_eq!(&buf[22..32], &[19u8; 10]);
     }
 }

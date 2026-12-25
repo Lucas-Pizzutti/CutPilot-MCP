@@ -4,12 +4,80 @@ use crate::env::{
     run_cmd_timeout,
 };
 use crate::error::{AppError, AppResult};
-use crate::mlt::norm_path;
+use crate::mlt::{is_generative_service, norm_path, MltProject};
 use crate::timecode::{exclusive_end_to_inclusive_out, seconds_to_frames, seconds_to_tc};
 use serde_json::{json, Value};
+use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+
+fn resolve_comparable_path(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
+    if let Ok(canon) = fs::canonicalize(&abs) {
+        return canon;
+    }
+    let mut cleaned = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                cleaned.pop();
+            }
+            other => cleaned.push(other.as_os_str()),
+        }
+    }
+    if let Ok(canon) = fs::canonicalize(&cleaned) {
+        return canon;
+    }
+    let mut tail: Vec<OsString> = Vec::new();
+    let mut cur: &Path = &cleaned;
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(canon_parent) = fs::canonicalize(parent) {
+            let mut result = canon_parent;
+            for seg in tail.into_iter().rev() {
+                result.push(seg);
+            }
+            return result;
+        }
+        cur = parent;
+    }
+    cleaned
+}
+
+pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
+    let pa = resolve_comparable_path(a);
+    let pb = resolve_comparable_path(b);
+    #[cfg(windows)]
+    {
+        let norm_win = |p: &Path| -> String {
+            let s = p.to_string_lossy().replace('\\', "/");
+            if let Some(rest) = s.strip_prefix("//?/UNC/") {
+                format!("//{rest}")
+            } else if let Some(rest) = s.strip_prefix("//?/") {
+                rest.to_string()
+            } else {
+                s
+            }
+        };
+        norm_win(&pa).eq_ignore_ascii_case(&norm_win(&pb))
+    }
+    #[cfg(not(windows))]
+    {
+        pa == pb
+    }
+}
 
 pub fn is_image_ext(path: &Path) -> bool {
     matches!(
@@ -347,7 +415,7 @@ pub fn generate_proxy(media_path: &str, output_path: &str, width: u32, hw_accel:
         .and_then(|info| info.get("duration_seconds").and_then(Value::as_f64))
         .unwrap_or(0.0);
     let dst = PathBuf::from(output_path);
-    if norm_path(&src).eq_ignore_ascii_case(&norm_path(&dst)) {
+    if paths_refer_to_same_file(&src, &dst) {
         return Err(AppError::invalid_arg(
             "output_path não pode ser igual a media_path (proteção contra sobrescrita do arquivo original).",
         ));
@@ -487,7 +555,7 @@ pub fn stabilize_video(
         return Err(AppError::not_found(format!("Arquivo não encontrado: {}", src.display())));
     }
     let dst = PathBuf::from(output_path);
-    if norm_path(&src).eq_ignore_ascii_case(&norm_path(&dst)) {
+    if paths_refer_to_same_file(&src, &dst) {
         return Err(AppError::invalid_arg(
             "output_path não pode ser igual a media_path (proteção contra sobrescrita do arquivo original).",
         ));
@@ -674,9 +742,13 @@ pub fn stabilize_video(
                     } else if enc.contains("amf") {
                         m2.args(["quality=balanced", "qp_i=20", "qp_p=20", "pix_fmt=yuv420p"]);
                     } else if enc.contains("videotoolbox") {
-                        m2.args(["qscale=65", "pix_fmt=yuv420p"]);
+                        m2.args(["q:v=65", "pix_fmt=yuv420p"]);
                     } else if enc.contains("vaapi") {
-                        m2.args(["qp=20"]);
+                        let vaapi_dev = std::env::var("KDENLIVE_VAAPI_DEVICE")
+                            .unwrap_or_else(|_| "/dev/dri/renderD128".to_string());
+                        m2.arg(format!("vaapi_device={vaapi_dev}"))
+                            .arg("hwaccel=vaapi")
+                            .arg("qp=20");
                     }
                     if supports_faststart {
                         m2.arg("movflags=+faststart");
@@ -745,9 +817,20 @@ pub fn stabilize_video(
         );
         let run_deshake = |enc: &str| -> AppResult<std::process::Output> {
             let mut cmd_d = Command::new(&ffmpeg);
-            cmd_d.args(["-y", "-hide_banner", "-stats_period", "0.5", "-i"])
-                .arg(&src_abs)
-                .args(["-vf", "deshake", "-c:v", enc]);
+            let is_vaapi = enc.contains("vaapi");
+            cmd_d.args(["-y", "-hide_banner", "-stats_period", "0.5"]);
+            if is_vaapi {
+                let vaapi_dev = std::env::var("KDENLIVE_VAAPI_DEVICE")
+                    .unwrap_or_else(|_| "/dev/dri/renderD128".to_string());
+                cmd_d.args(["-vaapi_device", &vaapi_dev]);
+            }
+            cmd_d.arg("-i").arg(&src_abs);
+            let vf = if is_vaapi {
+                "deshake,format=nv12,hwupload"
+            } else {
+                "deshake"
+            };
+            cmd_d.args(["-vf", vf, "-c:v", enc]);
             if enc == "libx264" {
                 cmd_d.args(["-preset", "medium", "-crf", "18"]);
             } else if enc.contains("qsv") {
@@ -758,8 +841,13 @@ pub fn stabilize_video(
                 cmd_d.args(["-quality", "balanced", "-qp_i", "20", "-qp_p", "20"]);
             } else if enc.contains("videotoolbox") {
                 cmd_d.args(["-q:v", "65"]);
+            } else if is_vaapi {
+                cmd_d.args(["-qp", "20"]);
             }
-            cmd_d.args(["-c:a", "copy", "-pix_fmt", "yuv420p"]);
+            cmd_d.args(["-c:a", "copy"]);
+            if !is_vaapi {
+                cmd_d.args(["-pix_fmt", "yuv420p"]);
+            }
             if supports_faststart {
                 cmd_d.args(["-movflags", "+faststart"]);
             }
@@ -814,6 +902,7 @@ pub fn stabilize_video(
             "zoom": zoom,
             "encoder": used_enc,
             "backend": used_backend,
+            "warning": "Fallback para o filtro FFmpeg 'deshake' utilizado (libvidstab/MLT vidstab indisponíveis): os parâmetros shakiness, accuracy, smoothing e zoom não são aplicados pelo filtro deshake.",
             "size_bytes": fs::metadata(&dst_abs).map(|m| m.len()).unwrap_or(0),
         }));
     }
@@ -943,7 +1032,7 @@ pub fn lossless_cut(media_path: &str, output_path: &str, start_s: f64, end_s: Op
         return Err(AppError::not_found(format!("Arquivo não encontrado: {}", src.display())));
     }
     let dst = PathBuf::from(output_path);
-    if norm_path(&src).eq_ignore_ascii_case(&norm_path(&dst)) {
+    if paths_refer_to_same_file(&src, &dst) {
         return Err(AppError::invalid_arg(
             "output_path não pode ser igual a media_path (proteção contra sobrescrita do arquivo original).",
         ));
@@ -1007,7 +1096,7 @@ pub fn extract_audio(media_path: &str, output_path: &str, format: &str, sample_r
         }
     }
     let dst = PathBuf::from(output_path);
-    if norm_path(&src).eq_ignore_ascii_case(&norm_path(&dst)) {
+    if paths_refer_to_same_file(&src, &dst) {
         return Err(AppError::invalid_arg(
             "output_path não pode ser igual a media_path (proteção contra sobrescrita do arquivo original).",
         ));
@@ -1081,6 +1170,11 @@ pub fn generate_filmstrip(media_path: &str, output_path: &str, cols: u32, rows: 
         return Err(AppError::not_found(format!("Arquivo não encontrado: {}", src.display())));
     }
     let dst = PathBuf::from(output_path);
+    if paths_refer_to_same_file(&src, &dst) {
+        return Err(AppError::invalid_arg(
+            "output_path não pode ser igual a media_path (proteção contra sobrescrita do arquivo original).",
+        ));
+    }
     if let Some(parent) = dst.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -1093,6 +1187,7 @@ pub fn generate_filmstrip(media_path: &str, output_path: &str, cols: u32, rows: 
         .max(0.5);
     let c = cols.clamp(1, 10);
     let r = rows.clamp(1, 10);
+    let thumb_width = thumb_width.clamp(32, 3840);
     let total_frames = (c * r).max(1);
     let fps_rate = (total_frames as f64 / total_dur).max(0.05);
     let vf = format!("fps={fps_rate:.4},scale={thumb_width}:-1,tile={c}x{r}");
@@ -1115,7 +1210,7 @@ pub fn generate_filmstrip(media_path: &str, output_path: &str, cols: u32, rows: 
         "status": "filmstrip_created",
         "source": norm_path(&src),
         "output_path": norm_path(&dst),
-        "grid": format!("{cols}x{rows}"),
+        "grid": format!("{c}x{r}"),
         "size_bytes": fs::metadata(&dst).map(|m| m.len()).unwrap_or(0),
     }))
 }
@@ -1136,9 +1231,46 @@ pub fn export_video(
     fps: f64,
     total_duration_s: f64,
 ) -> AppResult<Value> {
+    let dst = PathBuf::from(output_path);
+    let proj_p = Path::new(project_path);
+    if paths_refer_to_same_file(proj_p, &dst) {
+        return Err(AppError::invalid_arg(
+            "output_path não pode sobrescrever project_path (proteção contra sobrescrita do arquivo de projeto).",
+        ));
+    }
+    if let Ok(proj) = MltProject::load(project_path) {
+        for el in proj.root.child_elements() {
+            if el.name != "producer" && el.name != "chain" {
+                continue;
+            }
+            if el.attr("id") == Some("black_track") {
+                continue;
+            }
+            let service = el.get_prop("mlt_service").unwrap_or_default();
+            if is_generative_service(&service) {
+                continue;
+            }
+            if let Some(raw_res) = el.get_prop("resource") {
+                let resolved = proj.resolve_resource_path(&raw_res);
+                if !resolved.is_empty() && paths_refer_to_same_file(Path::new(&resolved), &dst) {
+                    return Err(AppError::invalid_arg(format!(
+                        "output_path não pode sobrescrever uma mídia de entrada do projeto ('{resolved}')."
+                    )));
+                }
+            }
+            if let Some(raw_warp) = el.get_prop("warp_resource") {
+                let resolved = proj.resolve_resource_path(&raw_warp);
+                if !resolved.is_empty() && paths_refer_to_same_file(Path::new(&resolved), &dst) {
+                    return Err(AppError::invalid_arg(format!(
+                        "output_path não pode sobrescrever uma mídia de entrada do projeto ('{resolved}')."
+                    )));
+                }
+            }
+        }
+    }
+
     let melt = find_binary("melt")
         .ok_or_else(|| AppError::missing_tool("melt não encontrado. Instale com: winget install KDE.Kdenlive"))?;
-    let dst = PathBuf::from(output_path);
     if let Some(parent) = dst.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -1397,17 +1529,19 @@ fn resolve_video_encoder(hw_accel: &str, cpu_fallback: &str) -> (String, String)
             }
             let env = detect_environment();
             if is_hevc {
-                if cfg!(target_os = "macos") && env.hw_encoders_in_ffmpeg.hevc_videotoolbox {
-                    return ("hevc_videotoolbox".to_string(), "videotoolbox".to_string());
+                if let Some(enc) = env.hw_encoders_in_ffmpeg.recommended_hevc(&env.gpus) {
+                    let backend = match enc {
+                        "hevc_videotoolbox" => "videotoolbox",
+                        "hevc_nvenc" => "nvenc",
+                        "hevc_amf" => "amf",
+                        "hevc_qsv" => "qsv",
+                        "hevc_vaapi" => "vaapi",
+                        _ => "hw",
+                    };
+                    (enc.to_string(), backend.to_string())
+                } else {
+                    (cpu_fallback.to_string(), "cpu".to_string())
                 }
-                if env.hw_encoders_in_ffmpeg.hevc_qsv { return ("hevc_qsv".to_string(), "qsv".to_string()); }
-                if env.hw_encoders_in_ffmpeg.hevc_nvenc { return ("hevc_nvenc".to_string(), "nvenc".to_string()); }
-                if env.hw_encoders_in_ffmpeg.hevc_amf { return ("hevc_amf".to_string(), "amf".to_string()); }
-                if env.hw_encoders_in_ffmpeg.hevc_videotoolbox {
-                    return ("hevc_videotoolbox".to_string(), "videotoolbox".to_string());
-                }
-                if env.hw_encoders_in_ffmpeg.hevc_vaapi { return ("hevc_vaapi".to_string(), "vaapi".to_string()); }
-                (cpu_fallback.to_string(), "cpu".to_string())
             } else {
                 (env.recommended_encoder, env.recommended_backend)
             }
@@ -1540,5 +1674,24 @@ mod tests {
             .expect("parsed ffmpeg time");
         assert!((t - 83.5).abs() < 1e-6);
         assert_eq!(parse_ffmpeg_time_s("frame=0 time=N/A"), None);
+    }
+
+    #[test]
+    fn paths_refer_to_same_file_handles_lexical_and_nonexistent() {
+        let base = std::env::temp_dir().join(format!(
+            "kdenlive_same_path_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let a = base.join("clip.mp4");
+        let b = base.join("sub").join("..").join("clip.mp4");
+        let c = base.join("other.mp4");
+        assert!(paths_refer_to_same_file(&a, &b));
+        assert!(!paths_refer_to_same_file(&a, &c));
+
+        let upper = base.join("CLIP.MP4");
+        #[cfg(windows)]
+        assert!(paths_refer_to_same_file(&a, &upper));
+        #[cfg(not(windows))]
+        assert!(!paths_refer_to_same_file(&a, &upper));
     }
 }

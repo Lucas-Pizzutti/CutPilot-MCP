@@ -51,151 +51,15 @@ pub fn resolve_asset_file(
     allowed_exts: &[&str],
     override_dir: Option<&str>,
 ) -> AppResult<PathBuf> {
-    let direct = PathBuf::from(name_or_path);
-    if direct.is_file() {
-        return Ok(direct);
-    }
-
-    let Some(assets_dir) = find_assets_dir(override_dir) else {
-        return Err(AppError::not_found(format!(
-            "Arquivo '{name_or_path}' não encontrado e pasta assets/ não localizada (defina KDENLIVE_MCP_ASSETS)."
-        )));
-    };
-    let folder = assets_dir.join(sub_dir);
-    let exact = folder.join(name_or_path);
-    if exact.is_file() {
-        return Ok(exact);
-    }
-
-    let needle = name_or_path.trim().to_lowercase();
-    let needle_stem = Path::new(&needle)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&needle)
-        .to_string();
-
-    if folder.is_dir() {
-        for entry in fs::read_dir(&folder)?.flatten() {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-            if !allowed_exts.is_empty() && !allowed_exts.contains(&ext.as_str()) {
-                continue;
-            }
-            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
-            let stem = p.file_stem().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
-            if fname == needle || stem == needle || stem == needle_stem {
-                return Ok(p);
-            }
-        }
-    }
-
-    Err(AppError::not_found(format!(
-        "Asset '{name_or_path}' não encontrado em {}.",
-        norm_path(&folder)
-    )))
-}
-
-fn scan_folder(dir: &Path, exts: &[&str]) -> Vec<Value> {
-    let mut items = Vec::new();
-    if !dir.is_dir() {
-        return items;
-    }
-    let Ok(rd) = fs::read_dir(dir) else { return items; };
-    let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
-    paths.sort();
-    for p in paths {
-        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        if !exts.contains(&ext.as_str()) {
-            continue;
-        }
-        let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-        items.push(json!({
-            "name": p.file_stem().and_then(|s| s.to_str()).unwrap_or(""),
-            "file": p.file_name().and_then(|s| s.to_str()).unwrap_or(""),
-            "ext": ext,
-            "path": norm_path(&p),
-            "size_bytes": size,
-        }));
-    }
-    items
+    crate::library::resolve_asset_across_libraries(sub_dir, name_or_path, allowed_exts, override_dir)
 }
 
 pub fn load_presets_json(override_dir: Option<&str>) -> AppResult<(PathBuf, Value)> {
-    let Some(assets_dir) = find_assets_dir(override_dir) else {
-        return Err(AppError::not_found(
-            "Pasta assets/ não encontrada (defina KDENLIVE_MCP_ASSETS ou passe assets_dir).",
-        ));
-    };
-    let preset_path = assets_dir.join("presets.json");
-    if !preset_path.is_file() {
-        return Err(AppError::not_found(format!(
-            "presets.json não encontrado em {}",
-            norm_path(&preset_path)
-        )));
-    }
-    let content = fs::read_to_string(&preset_path)?;
-    let parsed: Value = serde_json::from_str(&content)?;
-    Ok((preset_path, parsed))
+    crate::library::load_merged_presets_json(override_dir)
 }
 
 pub fn list_assets(override_dir: Option<&str>) -> AppResult<Value> {
-    let Some(assets_dir) = find_assets_dir(override_dir) else {
-        return Err(AppError::not_found(
-            "Pasta assets/ não encontrada. Esperada ao lado de bin/ ou via KDENLIVE_MCP_ASSETS.",
-        ));
-    };
-    let luts = scan_folder(&assets_dir.join("luts"), &["cube", "3dl"]);
-    let overlays = scan_folder(&assets_dir.join("overlays"), &["mp4", "mov", "webm", "mkv", "png", "gif"]);
-    let lumas = scan_folder(&assets_dir.join("lumas"), &["pgm", "png", "jpg", "jpeg"]);
-    let sfx = scan_folder(&assets_dir.join("sfx"), &["wav", "mp3", "flac", "ogg", "m4a"]);
-
-    let mut presets_summary = Vec::new();
-    let presets_path = assets_dir.join("presets.json");
-    if presets_path.is_file() {
-        if let Ok(raw) = fs::read_to_string(&presets_path) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                if let Some(map) = val.get("presets").and_then(Value::as_object) {
-                    for (name, def) in map {
-                        let filters: Vec<&str> = def
-                            .get("filters")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|f| f.get("mlt_service").and_then(Value::as_str))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        presets_summary.push(json!({
-                            "name": name,
-                            "category": def.get("category"),
-                            "description": def.get("description"),
-                            "filter_count": filters.len(),
-                            "filters": filters,
-                        }));
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(json!({
-        "assets_dir": norm_path(&assets_dir),
-        "counts": {
-            "presets": presets_summary.len(),
-            "luts": luts.len(),
-            "overlays": overlays.len(),
-            "lumas": lumas.len(),
-            "sfx": sfx.len(),
-        },
-        "presets": presets_summary,
-        "luts": luts,
-        "overlays": overlays,
-        "lumas": lumas,
-        "sfx": sfx,
-    }))
+    crate::library::list_assets_unified(override_dir)
 }
 
 // ---------------------------------------------------------------------------
@@ -286,6 +150,14 @@ fn query_installed_filters(refresh: bool) -> AppResult<Vec<String>> {
         default_timeout_s("KDENLIVE_MCP_QUERY_TIMEOUT_S", 30),
         "melt -query filters",
     )?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AppError::process(format!(
+            "melt -query filters falhou (exit {:?}): {}",
+            out.status.code(),
+            stderr.trim()
+        )));
+    }
     let text = format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
@@ -302,6 +174,11 @@ fn query_installed_filters(refresh: bool) -> AppResult<Vec<String>> {
             }
             all_filters.push(name.to_string());
         }
+    }
+    if all_filters.is_empty() {
+        return Err(AppError::process(
+            "melt -query filters retornou uma lista vazia de filtros.",
+        ));
     }
     if let Ok(mut guard) = lock.lock() {
         *guard = Some(all_filters.clone());
@@ -377,6 +254,14 @@ pub fn inspect_effect(mlt_service: &str) -> AppResult<Value> {
         default_timeout_s("KDENLIVE_MCP_QUERY_TIMEOUT_S", 30),
         &format!("melt -query filter={mlt_service}"),
     )?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AppError::process(format!(
+            "melt -query filter={mlt_service} falhou (exit {:?}): {}",
+            out.status.code(),
+            stderr.trim()
+        )));
+    }
     let text = String::from_utf8_lossy(&out.stdout);
     if text.trim().is_empty() || !text.contains("identifier:") {
         return Err(AppError::not_found(format!(
@@ -485,9 +370,7 @@ pub fn analyze_audio(media_path: &str, target_lufs: f64) -> AppResult<Value> {
 
     let mean_db = find_last_num_after(&log, "mean_volume:");
     let max_db = find_last_num_after(&log, "max_volume:");
-    let integrated_lufs = find_last_num_after(&log, "I:");
-    let lra_lu = find_last_num_after(&log, "LRA:");
-    let true_peak_db = find_last_num_after(&log, "Peak:");
+    let (integrated_lufs, lra_lu, true_peak_db) = parse_ebur128_metrics(&log);
 
     let current_lufs = integrated_lufs.or(mean_db).unwrap_or(-24.0);
     let desired_gain_db = target_lufs - current_lufs;
@@ -791,6 +674,79 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn find_ebur128_summary_value(summary: &str, key: &str) -> Option<f64> {
+    let mut found = None;
+    for line in summary.lines() {
+        let trimmed = line.trim();
+        let body = if trimmed.starts_with('[') {
+            trimmed
+                .find(']')
+                .map(|end| trimmed[end + 1..].trim_start())
+                .unwrap_or(trimmed)
+        } else {
+            trimmed
+        };
+        if let Some(rest) = body.strip_prefix(key) {
+            let num_str: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+                .collect();
+            if let Ok(v) = num_str.parse::<f64>() {
+                if v.is_finite() {
+                    found = Some(v);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn parse_ebur128_metrics(log: &str) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let summary_section = log
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            let trimmed = line.trim();
+            (line.contains("ebur128") && trimmed.ends_with("Summary:")) || trimmed == "Summary:"
+        })
+        .last()
+        .map(|(idx, _)| {
+            log.lines()
+                .skip(idx + 1)
+                .take_while(|l| {
+                    let t = l.trim();
+                    !(t.starts_with('[') && !t.contains("ebur128"))
+                        && !t.starts_with("video:")
+                        && !t.starts_with("size=")
+                        && !t.starts_with("bench:")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+
+    if let Some(ref summary) = summary_section {
+        let integrated = find_ebur128_summary_value(summary, "I:");
+        let lra = find_ebur128_summary_value(summary, "LRA:");
+        let peak = find_ebur128_summary_value(summary, "Peak:");
+        if integrated.is_some() || lra.is_some() || peak.is_some() {
+            return (integrated, lra, peak);
+        }
+    }
+
+    // Safe fallback if Summary: is absent: restrict to ebur128 lines so file metadata is never matched.
+    let ebur_lines: String = log
+        .lines()
+        .filter(|l| l.contains("ebur128"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let integrated = find_last_num_after(&ebur_lines, "I:");
+    let lra = find_last_num_after(&ebur_lines, "LRA:");
+    let peak = find_last_num_after(&ebur_lines, "TPK:")
+        .or_else(|| find_last_num_after(&ebur_lines, "Peak:"));
+    (integrated, lra, peak)
+}
+
 fn find_last_num_after(text: &str, marker: &str) -> Option<f64> {
     let mut found = None;
     for line in text.lines() {
@@ -822,5 +778,42 @@ mod tests {
         let normalized = escape_ffmpeg_filter_path(p);
         assert!(normalized.contains("C:/LUTs/teal_and_gold.cube"));
         assert!(!normalized.contains("\\:"));
+    }
+
+    #[test]
+    fn parse_ebur128_metrics_anchors_to_summary_and_ignores_metadata() {
+        let log = "\
+Input #0, mp3, from 'track.mp3':
+  Metadata:
+    title           : Act I: 99
+    comment         : LRA: 42 Peak: 12
+[Parsed_ebur128_1 @ 0x1234] t: 1.000 TARGET:-23 LUFS M: -18.0 S: -18.0 I: -18.0 LUFS LRA: 1.5 LU TPK: -2.0 dBFS
+[Parsed_ebur128_1 @ 0x1234] Summary:
+
+  Integrated loudness:
+    I:         -16.4 LUFS
+    Threshold: -26.4 LUFS
+
+  Loudness range:
+    LRA:         4.2 LU
+    Threshold: -36.4 LUFS
+    LRA low:   -18.9 LUFS
+    LRA high:  -14.7 LUFS
+
+  Sample peak:
+    Peak:       -1.2 dBFS
+
+  True peak:
+    Peak:       -1.1 dBFS
+[Parsed_volumedetect_0 @ 0x5678] mean_volume: -17.0 dB
+";
+        let (i, lra, pk) = parse_ebur128_metrics(log);
+        assert_eq!(i, Some(-16.4));
+        assert_eq!(lra, Some(4.2));
+        assert_eq!(pk, Some(-1.1));
+
+        // Metadata-only log without ebur128 output must return None (not metadata numbers)
+        let meta_only = "  Metadata:\n    title : Part I: 5\n    comment : LRA: 10 Peak: 0\n";
+        assert_eq!(parse_ebur128_metrics(meta_only), (None, None, None));
     }
 }

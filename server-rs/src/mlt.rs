@@ -220,7 +220,14 @@ pub fn parse_xml(xml: &str) -> AppResult<XmlElement> {
                 }
             }
             Event::End(_) => {
-                let finished = stack.pop().ok_or_else(|| AppError::xml("Tag de fechamento inesperada"))?;
+                let mut finished = stack.pop().ok_or_else(|| AppError::xml("Tag de fechamento inesperada"))?;
+                if finished.name == "property"
+                    && finished.children.iter().any(|n| matches!(n, XmlNode::CData(_)))
+                {
+                    finished
+                        .children
+                        .retain(|n| !matches!(n, XmlNode::Text(t) if t.trim().is_empty()));
+                }
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(XmlNode::Element(finished));
                 } else {
@@ -492,7 +499,7 @@ fn collect_snapshots_sorted(hdir: &Path) -> Vec<SnapshotEntry> {
     list
 }
 
-fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> AppResult<()> {
+pub(crate) fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> AppResult<()> {
     let parent_dir = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -848,6 +855,10 @@ impl MltProject {
                 let redo_file = redo_dir.join(format!("{ts:013}_{seq:06}.kdenlive"));
                 if fs::copy(proj_path, &redo_file).is_ok() {
                     redo_backup_path = Some(norm_path(&redo_file));
+                    let redo_snaps = collect_snapshots_sorted(&redo_dir);
+                    for old in redo_snaps.iter().skip(MAX_HISTORY_SNAPSHOTS) {
+                        let _ = fs::remove_file(&old.path);
+                    }
                 }
             }
         }
@@ -1336,7 +1347,46 @@ impl MltProject {
                 }
             }
         }
+        self.sort_tractor_transitions();
         Ok(())
+    }
+
+    /// Ensures `<transition>` elements in the main `<tractor>` stay ordered by
+    /// `(is_audio_mix, b_track, in_frame)` so lower-track blends/lumas (`b_track=1`)
+    /// never execute after upper video overlays/motion graphics (`b_track>=2`).
+    pub fn sort_tractor_transitions(&mut self) {
+        let fps = self.fps();
+        let Some(tr_idx) = self.main_tractor_index() else {
+            return;
+        };
+        let Some(XmlNode::Element(tr)) = self.root.children.get_mut(tr_idx) else {
+            return;
+        };
+        let mut non_transitions: Vec<XmlNode> = Vec::with_capacity(tr.children.len());
+        let mut transitions: Vec<XmlNode> = Vec::new();
+        for node in std::mem::take(&mut tr.children) {
+            if matches!(&node, XmlNode::Element(el) if el.name == "transition") {
+                transitions.push(node);
+            } else {
+                non_transitions.push(node);
+            }
+        }
+        transitions.sort_by_key(|node| {
+            if let XmlNode::Element(el) = node {
+                let svc = el.get_prop("mlt_service").unwrap_or_default();
+                let is_audio = if svc == "mix" || svc.contains("audio") { 1u8 } else { 0u8 };
+                let b_track = el
+                    .get_prop("b_track")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(usize::MAX);
+                let in_f = el.attr("in").map(|s| parse_xml_frame(s, fps)).unwrap_or(0);
+                (is_audio, b_track, in_f)
+            } else {
+                (2, usize::MAX, u64::MAX)
+            }
+        });
+        non_transitions.extend(transitions);
+        tr.children = non_transitions;
     }
 
     pub fn set_track_blend_mode(&mut self, b_playlist_id: &str, a_playlist_id: Option<&str>, compositing: i32) -> AppResult<(usize, usize)> {
@@ -1350,24 +1400,46 @@ impl MltProject {
         };
         let tr_idx = self.main_tractor_index().ok_or_else(|| AppError::xml("Tractor principal não encontrado"))?;
         if let Some(XmlNode::Element(tr)) = self.root.children.get_mut(tr_idx) {
-            if let Some(existing) = tr.child_elements_mut().find(|e| {
-                e.name == "transition"
-                    && e.get_prop("mlt_service").as_deref() == Some("qtblend")
-                    && e.get_prop("b_track").as_deref() == Some(&b_idx.to_string())
-            }) {
-                existing.set_prop("a_track", a_idx.to_string());
-                existing.set_prop("compositing", compositing.to_string());
-                existing.set_prop("always_active", "1");
+            let b_str = b_idx.to_string();
+            let a_str = a_idx.to_string();
+            let comp_str = compositing.to_string();
+            let mut updated_any = false;
+            for el in tr.child_elements_mut() {
+                if el.name == "transition"
+                    && el.get_prop("mlt_service").as_deref() == Some("qtblend")
+                    && el.get_prop("b_track").as_deref() == Some(b_str.as_str())
+                {
+                    el.set_prop("a_track", a_str.clone());
+                    el.set_prop("compositing", comp_str.clone());
+                    if el.attr("in").is_none() && el.attr("out").is_none() {
+                        el.set_prop("always_active", "1");
+                    }
+                    updated_any = true;
+                }
+            }
+            if updated_any {
                 return Ok((a_idx, b_idx));
             }
-            let mut blend = XmlElement::with_attrs("transition", vec![("id", format!("blend_{b_idx}_{compositing}"))]);
-            blend.set_prop("a_track", a_idx.to_string());
-            blend.set_prop("b_track", b_idx.to_string());
+            let existing_ids: HashSet<String> = tr
+                .child_elements()
+                .filter(|e| e.name == "transition")
+                .filter_map(|e| e.attr("id").map(String::from))
+                .collect();
+            let mut tid = format!("blend_{b_idx}_{compositing}");
+            let mut n = 2usize;
+            while existing_ids.contains(&tid) {
+                tid = format!("blend_{b_idx}_{compositing}_{n}");
+                n += 1;
+            }
+            let mut blend = XmlElement::with_attrs("transition", vec![("id", tid)]);
+            blend.set_prop("a_track", a_str);
+            blend.set_prop("b_track", b_str);
             blend.set_prop("mlt_service", "qtblend");
             blend.set_prop("always_active", "1");
-            blend.set_prop("compositing", compositing.to_string());
+            blend.set_prop("compositing", comp_str);
             blend.set_prop("distort", "0");
             blend.set_prop("rotate_center", "0");
+            blend.set_prop("internal_added", "237");
             tr.push_child(blend);
         }
         Ok((a_idx, b_idx))
@@ -1625,15 +1697,9 @@ impl MltProject {
         let is_audio = self.is_track_audio(playlist_id);
         if !is_audio {
             let video_count = self
-                .root
-                .child_elements()
-                .filter(|e| e.name == "playlist")
-                .filter_map(|e| e.attr("id"))
-                .filter(|&id| {
-                    id != "main_bin"
-                        && !self.is_internal_secondary_playlist(id)
-                        && !self.is_track_audio(id)
-                })
+                .ordered_primary_tracks()
+                .iter()
+                .filter(|(_, is_audio)| !*is_audio)
                 .count();
             if video_count <= 1 {
                 return Err(AppError::invalid_arg("Não é permitido remover a última faixa de vídeo do projeto."));
@@ -2269,7 +2335,7 @@ impl MltProject {
             None
         };
 
-        // 1. Direct sub-tractor ID match (e.g. "tractor0" -> primary playlist "playlist0")
+        // 1. Exact ID match on sub-tractor (e.g. "tractor0" -> primary playlist "playlist0") or playlist
         for st in self.sub_tractors() {
             if let Some(st_id) = st.attr("id") {
                 if st_id.eq_ignore_ascii_case(raw) {
@@ -2279,8 +2345,6 @@ impl MltProject {
                 }
             }
         }
-
-        // 2. Exact playlist ID or MCP flat alias (track_v<n> / track_a<n>)
         for el in self.root.child_elements() {
             if el.name != "playlist" {
                 continue;
@@ -2289,12 +2353,12 @@ impl MltProject {
             if id == "main_bin" {
                 continue;
             }
-            if id.eq_ignore_ascii_case(raw) || flat_alias.as_deref() == Some(id) {
+            if id.eq_ignore_ascii_case(raw) {
                 return Ok(id.to_string());
             }
         }
 
-        // 3. Match kdenlive:track_name on sub-tractors or playlists (ignoring empty secondary playlists)
+        // 2. Match kdenlive:track_name on sub-tractors or playlists (ignoring empty secondary playlists)
         for st in self.sub_tractors() {
             if let Some(tname) = st.get_prop("kdenlive:track_name") {
                 if !tname.trim().is_empty() && tname.trim().to_lowercase() == lower {
@@ -2321,7 +2385,18 @@ impl MltProject {
             }
         }
 
-        // 4. Positional aliases V1/V2/... and A1/A2/... ordered by main_tractor (for Kdenlive GUI projects)
+        // 3. MCP flat alias (track_v<n> / track_a<n>) and positional aliases V1/V2/... / A1/A2/...
+        if let Some(ref alias) = flat_alias {
+            for el in self.root.child_elements() {
+                if el.name != "playlist" {
+                    continue;
+                }
+                let Some(id) = el.attr("id") else { continue; };
+                if id != "main_bin" && id == alias.as_str() {
+                    return Ok(id.to_string());
+                }
+            }
+        }
         if v_num.is_some() || a_num.is_some() {
             let ordered = self.ordered_primary_tracks();
             if let Some(n) = v_num {
@@ -2478,8 +2553,12 @@ impl MltProject {
             .child_elements_mut()
             .find(|e| e.name == "producer" && e.attr("id") == Some("black_track"))
         {
+            let black_frames = seconds_to_frames(max_dur.max(0.04), fps)
+                .max(total_frames)
+                .max(1);
             black.set_attr("in", "00:00:00.000");
             black.set_attr("out", black_tc);
+            black.set_prop("length", black_frames.to_string());
         }
         max_dur
     }
@@ -2511,18 +2590,34 @@ impl MltProject {
             pl.set_prop("kdenlive:audio_track", "1");
         }
 
-        // Precompute first existing audio track index in main_tractor (even if muted with hide="both")
-        let existing_first_audio: Option<usize> = self.main_tractor_index().and_then(|ti| {
-            let XmlNode::Element(tr) = self.root.children.get(ti)? else { return None; };
-            tr.child_elements()
-                .filter(|e| e.name == "track")
-                .enumerate()
-                .find_map(|(i, t)| {
-                    let prod = t.attr("producer")?;
-                    let pl_id = self.primary_playlist_of_tractor(prod).unwrap_or_else(|| prod.to_string());
-                    if self.is_track_audio(&pl_id) { Some(i) } else { None }
-                })
-        });
+        // Precompute black_track, first video, and first audio track indices in main_tractor
+        let mut black_idx: Option<usize> = None;
+        let mut existing_first_video: Option<usize> = None;
+        let mut existing_first_audio: Option<usize> = None;
+        if let Some(ti) = self.main_tractor_index() {
+            if let Some(XmlNode::Element(tr)) = self.root.children.get(ti) {
+                for (i, t) in tr.child_elements().filter(|e| e.name == "track").enumerate() {
+                    let Some(prod) = t.attr("producer") else { continue; };
+                    if prod == "black_track" {
+                        black_idx = Some(i);
+                        continue;
+                    }
+                    if prod == "main_bin" {
+                        continue;
+                    }
+                    let pl_id = self
+                        .primary_playlist_of_tractor(prod)
+                        .unwrap_or_else(|| prod.to_string());
+                    if self.is_track_audio(&pl_id) {
+                        if existing_first_audio.is_none() {
+                            existing_first_audio = Some(i);
+                        }
+                    } else if existing_first_video.is_none() {
+                        existing_first_video = Some(i);
+                    }
+                }
+            }
+        }
 
         let tr_idx = self.main_tractor_index().ok_or_else(|| AppError::xml("Tractor principal não encontrado"))?;
         self.root.children.insert(tr_idx, XmlNode::Element(pl));
@@ -2531,6 +2626,11 @@ impl MltProject {
         let new_tr_idx = tr_idx + 1;
         let b_track_idx = if let Some(XmlNode::Element(tr)) = self.root.children.get_mut(new_tr_idx) {
             let track_count = tr.child_elements().filter(|e| e.name == "track").count();
+            let existing_tr_ids: HashSet<String> = tr
+                .child_elements()
+                .filter(|e| e.name == "transition")
+                .filter_map(|e| e.attr("id").map(String::from))
+                .collect();
             let hide = if is_audio { "video" } else { "audio" };
             let insert_track_at = tr
                 .children
@@ -2545,28 +2645,43 @@ impl MltProject {
                 )),
             );
             if is_audio {
-                let first_audio = existing_first_audio.unwrap_or(track_count);
-                if first_audio != track_count {
-                    let mut auto_tr = XmlElement::with_attrs("transition", vec![("id", format!("auto_mix_{track_count}"))]);
-                    auto_tr.set_prop("a_track", first_audio.to_string());
+                if let Some(base_a) = black_idx.or(existing_first_audio) {
+                    if base_a != track_count {
+                        let mut auto_id = format!("auto_mix_{track_count}");
+                        let mut n = 2usize;
+                        while existing_tr_ids.contains(&auto_id) {
+                            auto_id = format!("auto_mix_{track_count}_{n}");
+                            n += 1;
+                        }
+                        let mut auto_tr = XmlElement::with_attrs("transition", vec![("id", auto_id)]);
+                        auto_tr.set_prop("a_track", base_a.to_string());
+                        auto_tr.set_prop("b_track", track_count.to_string());
+                        auto_tr.set_prop("mlt_service", "mix");
+                        auto_tr.set_prop("always_active", "1");
+                        auto_tr.set_prop("sum", "1");
+                        auto_tr.set_prop("internal_added", "237");
+                        tr.push_child(auto_tr);
+                    }
+                }
+            } else if let Some(base_v) = black_idx.or(existing_first_video) {
+                if track_count > base_v {
+                    let mut auto_id = format!("auto_blend_{track_count}");
+                    let mut n = 2usize;
+                    while existing_tr_ids.contains(&auto_id) {
+                        auto_id = format!("auto_blend_{track_count}_{n}");
+                        n += 1;
+                    }
+                    let mut auto_tr = XmlElement::with_attrs("transition", vec![("id", auto_id)]);
+                    auto_tr.set_prop("a_track", base_v.to_string());
                     auto_tr.set_prop("b_track", track_count.to_string());
-                    auto_tr.set_prop("mlt_service", "mix");
+                    auto_tr.set_prop("mlt_service", "qtblend");
                     auto_tr.set_prop("always_active", "1");
-                    auto_tr.set_prop("sum", "1");
+                    auto_tr.set_prop("compositing", "0");
+                    auto_tr.set_prop("distort", "0");
+                    auto_tr.set_prop("rotate_center", "0");
                     auto_tr.set_prop("internal_added", "237");
                     tr.push_child(auto_tr);
                 }
-            } else if track_count > 0 {
-                let mut auto_tr = XmlElement::with_attrs("transition", vec![("id", format!("auto_blend_{track_count}"))]);
-                auto_tr.set_prop("a_track", "0");
-                auto_tr.set_prop("b_track", track_count.to_string());
-                auto_tr.set_prop("mlt_service", "qtblend");
-                auto_tr.set_prop("always_active", "1");
-                auto_tr.set_prop("compositing", "0");
-                auto_tr.set_prop("distort", "0");
-                auto_tr.set_prop("rotate_center", "0");
-                auto_tr.set_prop("internal_added", "237");
-                tr.push_child(auto_tr);
             }
             track_count
         } else {
@@ -2940,12 +3055,17 @@ impl MltProject {
             .and_then(|g| serde_json::from_str(&g).ok())
             .unwrap_or(json!([]));
 
+        let video_dur = self.video_duration_seconds();
+        let total_dur = self.total_duration_seconds();
+
         json!({
             "project_path": norm_path(&self.path),
             "summary_only": summary_only,
             "fps": (fps * 10000.0).round() / 10000.0,
-            "total_duration_s": (max_dur * 1000.0).round() / 1000.0,
-            "total_duration_tc": seconds_to_tc(max_dur),
+            "total_duration_s": (total_dur * 1000.0).round() / 1000.0,
+            "total_duration_tc": seconds_to_tc(total_dur),
+            "video_duration_s": (video_dur * 1000.0).round() / 1000.0,
+            "max_track_duration_s": (max_dur * 1000.0).round() / 1000.0,
             "profile": profile,
             "media_bin": media_bin,
             "missing_media": missing_media,
@@ -2970,12 +3090,28 @@ pub struct SubtitleCue {
 }
 
 pub fn parse_srt(content: &str) -> Vec<SubtitleCue> {
-    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let stripped = content.trim_start_matches('\u{FEFF}');
+    let normalized = stripped.replace("\r\n", "\n").replace('\r', "\n");
     let mut cues = Vec::new();
     let mut idx = 1usize;
 
-    for block in normalized.split("\n\n") {
-        let lines: Vec<&str> = block.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for raw_line in normalized.lines() {
+        let line = raw_line.trim_end();
+        if line.trim().is_empty() {
+            if !current.is_empty() {
+                blocks.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(line);
+        }
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
+
+    for lines in blocks {
         if lines.len() < 2 {
             continue;
         }
@@ -3522,5 +3658,207 @@ mod tests {
         let yt_long = proj.export_chapters("youtube");
         assert!(yt_long["content"].as_str().unwrap().contains("00:00:00 Intro"));
         assert!(yt_long["content"].as_str().unwrap().contains("01:01:05 Bônus"));
+    }
+
+    #[test]
+    fn set_track_blend_mode_updates_all_scoped_segments_and_preserves_windows() {
+        let mut proj = MltProject::create_new(PathBuf::from("blend_scoped.kdenlive"), 1920, 1080, 30, 1, 709, None, 2, 1);
+        proj.scope_auto_blend_around(0, 1, 60, 89).unwrap();
+        proj.set_track_blend_mode("track_v2", Some("track_v1"), 14).unwrap();
+
+        let tr_idx = proj.main_tractor_index().unwrap();
+        let XmlNode::Element(tr) = &proj.root.children[tr_idx] else { panic!("tractor missing"); };
+        let qtblends: Vec<&XmlElement> = tr
+            .child_elements()
+            .filter(|e| {
+                e.name == "transition"
+                    && e.get_prop("mlt_service").as_deref() == Some("qtblend")
+                    && e.get_prop("b_track").as_deref() == Some("1")
+            })
+            .collect();
+        assert_eq!(qtblends.len(), 2);
+        for seg in &qtblends {
+            assert_eq!(seg.get_prop("compositing").as_deref(), Some("14"));
+            assert_eq!(seg.get_prop("a_track").as_deref(), Some("0"));
+            assert!(seg.attr("in").is_some() && seg.attr("out").is_some());
+            assert_ne!(
+                seg.get_prop("always_active").as_deref(),
+                Some("1"),
+                "scoped segment must not gain always_active=1"
+            );
+        }
+
+        // Creating a brand-new blend transition (e.g. after removing existing ones) must set internal_added=237
+        proj.remove_transition(None, Some("qtblend"), None, Some(1), true).unwrap();
+        proj.set_track_blend_mode("track_v2", Some("track_v1"), 12).unwrap();
+        let XmlNode::Element(tr2) = &proj.root.children[tr_idx] else { panic!("tractor missing"); };
+        let new_blends: Vec<&XmlElement> = tr2
+            .child_elements()
+            .filter(|e| {
+                e.name == "transition"
+                    && e.get_prop("mlt_service").as_deref() == Some("qtblend")
+                    && e.get_prop("b_track").as_deref() == Some("1")
+            })
+            .collect();
+        assert_eq!(new_blends.len(), 1);
+        assert_eq!(new_blends[0].get_prop("internal_added").as_deref(), Some("237"));
+        assert_eq!(new_blends[0].get_prop("always_active").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn add_track_uses_base_v_and_deduplicates_transition_ids() {
+        // Case 1: remove + add track must never create duplicate transition IDs
+        let mut proj = MltProject::create_new(PathBuf::from("dedup_tr.kdenlive"), 1920, 1080, 30, 1, 709, None, 2, 2);
+        // Tracks: V1=0, V2=1, A1=2, A2=3 (has auto_blend_1, auto_mix_3)
+        proj.remove_track("track_v2").unwrap();
+        // Now V1=0, A1=1, A2=2 (auto_mix_3 still has id="auto_mix_3", b_track=2)
+        let (_tid, idx) = proj.add_track("A3", true).unwrap();
+        assert_eq!(idx, 3);
+        let tr_idx = proj.main_tractor_index().unwrap();
+        let XmlNode::Element(tr) = &proj.root.children[tr_idx] else { panic!("tractor missing"); };
+        let ids: Vec<&str> = tr
+            .child_elements()
+            .filter(|e| e.name == "transition")
+            .filter_map(|e| e.attr("id"))
+            .collect();
+        let unique: HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), unique.len(), "duplicate transition IDs found: {ids:?}");
+
+        // Case 2: GUI project without black_track where A1 is at index 0 and V1 is at index 1
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<mlt LC_NUMERIC="C" producer="main_tractor">
+  <profile width="1920" height="1080" frame_rate_num="30" frame_rate_den="1"/>
+  <playlist id="main_bin"/>
+  <playlist id="track_a1"><property name="kdenlive:audio_track">1</property></playlist>
+  <playlist id="track_v1"/>
+  <tractor id="main_tractor" in="0" out="0">
+    <property name="kdenlive:projectTractor">1</property>
+    <track hide="video" producer="track_a1"/>
+    <track hide="audio" producer="track_v1"/>
+  </tractor>
+</mlt>"#;
+        let mut audio_first = MltProject {
+            path: PathBuf::from("audio_first.kdenlive"),
+            root: parse_xml(xml).unwrap(),
+        };
+        let (_v2_id, v2_idx) = audio_first.add_track("V2", false).unwrap();
+        assert_eq!(v2_idx, 2);
+        let ti = audio_first.main_tractor_index().unwrap();
+        let XmlNode::Element(tr_af) = &audio_first.root.children[ti] else { panic!("tractor missing"); };
+        let blend = tr_af
+            .child_elements()
+            .find(|e| e.name == "transition" && e.get_prop("mlt_service").as_deref() == Some("qtblend"))
+            .expect("qtblend must exist for V2");
+        assert_eq!(blend.get_prop("a_track").as_deref(), Some("1"), "base_v must be first video track (1), not audio track (0)");
+        assert_eq!(blend.get_prop("b_track").as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn update_timeline_length_updates_black_track_length_and_inspect_durations() {
+        let mut proj = gui_multi_tractor_fixture();
+        // Add a 10s (300 frames) clip on audio playlist0 while video playlist2 is 3s (90 frames)
+        let mut ap = XmlElement::with_attrs("producer", vec![("id", "aud1".to_string()), ("in", "0".to_string()), ("out", "299".to_string())]);
+        ap.set_prop("mlt_service", "tone");
+        ap.set_prop("length", "300");
+        proj.insert_producer(ap);
+        proj.playlist_mut("playlist0").unwrap().push_child(XmlElement::with_attrs(
+            "entry",
+            vec![("producer", "aud1".to_string()), ("in", "0".to_string()), ("out", "299".to_string())],
+        ));
+
+        let insp = proj.inspect_json();
+        assert!((insp["video_duration_s"].as_f64().unwrap() - 3.0).abs() < 1e-3);
+        assert!((insp["total_duration_s"].as_f64().unwrap() - 3.0).abs() < 1e-3);
+        assert!((insp["max_track_duration_s"].as_f64().unwrap() - 10.0).abs() < 1e-3);
+
+        // Expand video playlist2 to 20s (600 frames) and verify black_track <property name="length"> updates
+        let mut vp = XmlElement::with_attrs("producer", vec![("id", "vid_long".to_string()), ("in", "0".to_string()), ("out", "599".to_string())]);
+        vp.set_prop("mlt_service", "color");
+        vp.set_prop("length", "600");
+        proj.insert_producer(vp);
+        proj.playlist_mut("playlist2").unwrap().push_child(XmlElement::with_attrs(
+            "entry",
+            vec![("producer", "vid_long".to_string()), ("in", "0".to_string()), ("out", "599".to_string())],
+        ));
+        proj.update_timeline_length();
+        let black = proj.find_producer("black_track").unwrap();
+        // playlist2 now has 90 + 600 = 690 frames (23.0s)
+        assert_eq!(black.get_prop("length").as_deref(), Some("690"));
+    }
+
+    #[test]
+    fn remove_track_blocks_last_video_even_with_nonempty_secondary_playlist() {
+        let mut proj = gui_multi_tractor_fixture();
+        // Remove V2 first so only 1 video track (tractor1 = playlist2 + playlist3) remains
+        proj.remove_track("playlist4").unwrap();
+        // Put a same-track mix entry into secondary playlist3
+        proj.playlist_mut("playlist3").unwrap().push_child(XmlElement::with_attrs(
+            "entry",
+            vec![("producer", "title1".to_string()), ("in", "0".to_string()), ("out", "29".to_string())],
+        ));
+        // Attempting to remove the last remaining video track must fail!
+        let err = proj.remove_track("playlist2").unwrap_err();
+        assert!(err.message.contains("última faixa de vídeo"));
+    }
+
+    #[test]
+    fn resolve_track_id_prioritizes_exact_id_then_track_name_then_alias() {
+        let mut proj = MltProject::create_new(PathBuf::from("prio.kdenlive"), 1920, 1080, 30, 1, 709, None, 2, 1);
+        proj.set_track_state("track_v1", Some("Main"), None, None, None).unwrap();
+        proj.set_track_state("track_v2", Some("V1"), None, None, None).unwrap();
+        // Exact playlist ID wins first
+        assert_eq!(proj.resolve_track_id("track_v1").unwrap(), "track_v1");
+        // kdenlive:track_name "V1" on track_v2 wins over flat_alias track_v1
+        assert_eq!(proj.resolve_track_id("V1").unwrap(), "track_v2");
+        assert_eq!(proj.resolve_track_id("Main").unwrap(), "track_v1");
+    }
+
+    #[test]
+    fn parse_srt_handles_bom_and_whitespace_blank_lines() {
+        let sample = "\u{FEFF}1\r\n00:00:01,000 --> 00:00:02,000\r\nPrimeiro\r\n   \r\n2\r\n00:00:03,000 --> 00:00:04,500\r\nSegundo\r\n";
+        let cues = parse_srt(sample);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "Primeiro");
+        assert_eq!(cues[1].text, "Segundo");
+    }
+
+    #[test]
+    fn parse_xml_ignores_whitespace_around_property_cdata() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<mlt>
+  <producer id="t1">
+    <property name="xmldata">
+      <![CDATA[<kdenlivetitle><content>Hi</content></kdenlivetitle>]]>
+    </property>
+  </producer>
+</mlt>"#;
+        let root = parse_xml(xml).unwrap();
+        let prod = root.find_child_with_attr("producer", "id", "t1").unwrap();
+        assert_eq!(
+            prod.get_prop("xmldata").as_deref(),
+            Some("<kdenlivetitle><content>Hi</content></kdenlivetitle>")
+        );
+    }
+
+    #[test]
+    fn restore_snapshot_rotates_redo_backups() {
+        let base = std::env::temp_dir().join(format!("kdenlive_redo_rot_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&base).unwrap();
+        let proj_path = base.join("redo.kdenlive");
+        let p_str = proj_path.to_string_lossy().to_string();
+
+        let mut proj = MltProject::create_new(proj_path.clone(), 1920, 1080, 30, 1, 709, None, 1, 1);
+        proj.save().unwrap();
+        for i in 0..23 {
+            proj.add_marker(i as f64, &format!("Step {i}"), 0).unwrap();
+            proj.save().unwrap();
+            MltProject::restore_snapshot(&p_str, None, 1).unwrap();
+            proj = MltProject::load(&p_str).unwrap();
+        }
+        let redo_dir = MltProject::history_dir(&proj_path).join(".redo");
+        let redo_count = collect_snapshots_sorted(&redo_dir).len();
+        assert!(redo_count <= MAX_HISTORY_SNAPSHOTS, "redo_count={redo_count} exceeded {MAX_HISTORY_SNAPSHOTS}");
+        assert_eq!(redo_count, MAX_HISTORY_SNAPSHOTS);
+        let _ = fs::remove_dir_all(&base);
     }
 }

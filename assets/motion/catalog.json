@@ -1,0 +1,260 @@
+{
+  "version": "1.0",
+  "engine": "EffectCraft 0.27.0",
+  "bundled_font": "Inter",
+  "note": "Catálogo oficial de templates de motion graphics curados em assets/motion/. Todos usam fonte Inter embutida, transparência RGBA real e curvas Bezier suaves.",
+  "templates": [
+    {
+      "id": "lower_third_modern",
+      "file": "lower_third_modern.ecproj",
+      "format": "ecproj",
+      "category": "lower_third",
+      "description": "Tarja inferior moderna (lower third) no canto inferior esquerdo com barra lateral luminosa, animação slide/fade com easing Bezier e suporte a Responsive Design Time.",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 4.0,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": true,
+      "editable_layers": ["Title", "Subtitle"],
+      "essential_controls": [
+        { "name": "Title", "type": "text", "default": "NOME DO APRESENTADOR" },
+        { "name": "Subtitle", "type": "text", "default": "Diretor Criativo · Kdenlive + EffectCraft" }
+      ],
+      "recommended_sfx": ["cinematic_whoosh"],
+      "tags": ["lower_third", "apresentador", "entrevista", "youtube", "broadcast", "tarja"]
+    },
+    {
+      "id": "title_kinetic_hero",
+      "file": "title_kinetic_hero.ecproj",
+      "format": "ecproj",
+      "category": "title",
+      "description": "Título cinético centralizado de alto impacto com linha de destaque animada, placa escura translúcida e entrada escalonada suave com curvas Bezier.",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 3.5,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": true,
+      "editable_layers": ["Title", "Subtitle"],
+      "essential_controls": [
+        { "name": "Title", "type": "text", "default": "CAPÍTULO 01" },
+        { "name": "Subtitle", "type": "text", "default": "MOTION GRAPHICS EM RUST" }
+      ],
+      "recommended_sfx": ["sub_impact_boom", "cinematic_whoosh"],
+      "tags": ["title", "hero", "abertura", "intro", "cinematic", "capitulo"]
+    },
+    {
+      "id": "callout_badge",
+      "file": "callout_badge.ecproj",
+      "format": "ecproj",
+      "category": "callout",
+      "description": "Selo de destaque (badge) compacto no canto superior direito com entrada elástica (overshoot Bezier) para especificações técnicas, status ou alertas rápidos.",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 3.0,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": true,
+      "editable_layers": ["Label", "Value"],
+      "essential_controls": [
+        { "name": "Label", "type": "text", "default": "DESTAQUE" },
+        { "name": "Value", "type": "text", "default": "60 FPS · 4K HDR" }
+      ],
+      "recommended_sfx": ["crystal_chime_hit"],
+      "tags": ["callout", "badge", "spec", "destaque", "tech", "review"]
+    },
+    {
+      "id": "subscribe_cta_pill",
+      "file": "subscribe_cta_pill.ectemplate",
+      "format": "ectemplate",
+      "category": "cta",
+      "description": "Pill animado de chamada para ação (YouTube Subscribe) na zona segura inferior central com ícone play, botão pulsante personalizável e sino animado com balanço.",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 4.0,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": true,
+      "editable_layers": ["ChannelName", "ActionText"],
+      "essential_controls": [
+        { "name": "ChannelName", "type": "text", "default": "SEU CANAL" },
+        { "name": "ActionText", "type": "text", "default": "INSCREVA-SE" },
+        { "name": "BrandColor", "type": "color", "default": "#EF4444" }
+      ],
+      "recommended_sfx": ["crystal_chime_hit", "cinematic_whoosh"],
+      "tags": ["cta", "subscribe", "youtube", "inscreva-se", "sininho", "pill"]
+    },
+    {
+      "id": "chapter_title_card",
+      "file": "chapter_title_card.ectemplate",
+      "format": "ectemplate",
+      "category": "chapter",
+      "description": "Cartão editorial de capítulo com selo numérico, barra lateral âmbar e divisor animado; ideal para sincronização automática por marcadores (kdenlive_sync_motion_graphics).",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 3.5,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": true,
+      "editable_layers": ["ChapterNumber", "ChapterTitle", "Subtitle"],
+      "essential_controls": [
+        { "name": "ChapterNumber", "type": "text", "default": "CAPÍTULO 01" },
+        { "name": "ChapterTitle", "type": "text", "default": "Introdução ao Fluxo" },
+        { "name": "Subtitle", "type": "text", "default": "Configuração rápida e visão geral do projeto" },
+        { "name": "AccentColor", "type": "color", "default": "#F59E0B" }
+      ],
+      "recommended_sfx": ["cinematic_whoosh", "sub_impact_boom"],
+      "tags": ["chapter", "capitulo", "markers", "curso", "tutorial", "documentario"]
+    },
+    {
+      "id": "reels_hook_headline",
+      "file": "reels_hook_headline.ectemplate",
+      "format": "ectemplate",
+      "category": "reels",
+      "description": "Gancho viral (hook headline) nativo 9:16 (1080x1920) posicionado dentro das safe zones de TikTok, Instagram Reels e YouTube Shorts, com selo superior e duas faixas de alto contraste.",
+      "width": 1080,
+      "height": 1920,
+      "fps": 30,
+      "default_duration_s": 3.0,
+      "aspect_ratios": ["9:16"],
+      "responsive_time": true,
+      "editable_layers": ["BadgeText", "HookLine1", "HookLine2"],
+      "essential_controls": [
+        { "name": "BadgeText", "type": "text", "default": "DICA RÁPIDA" },
+        { "name": "HookLine1", "type": "text", "default": "PARE DE EDITAR" },
+        { "name": "HookLine2", "type": "text", "default": "DO JEITO LENTO" },
+        { "name": "AccentColor", "type": "color", "default": "#FACC15" }
+      ],
+      "recommended_sfx": ["sub_impact_boom", "crystal_chime_hit"],
+      "tags": ["reels", "shorts", "tiktok", "vertical", "9:16", "hook", "viral"]
+    },
+    {
+      "id": "stinger_wipe_modern",
+      "file": "stinger_wipe_modern.ectemplate",
+      "format": "ectemplate",
+      "category": "stinger",
+      "description": "Transição stinger diagonal em 3 camadas de 1.0s com cobertura 100% opaca no frame central (t=0.5s) e transparência total em t=0.0s e t=1.0s; ideal para kdenlive_add_stinger_transition.",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 1.0,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": false,
+      "stinger_cut_point_s": 0.5,
+      "editable_layers": ["LogoText"],
+      "essential_controls": [
+        { "name": "LogoText", "type": "text", "default": "STUDIO" },
+        { "name": "AccentColor", "type": "color", "default": "#06B6D4" }
+      ],
+      "recommended_sfx": ["cinematic_whoosh", "sub_impact_boom"],
+      "tags": ["stinger", "transition", "wipe", "transicao", "corte", "marca"]
+    },
+    {
+      "id": "tutorial_callout_pointer",
+      "file": "tutorial_callout_pointer.ectemplate",
+      "format": "ectemplate",
+      "category": "callout",
+      "description": "Callout de tutorial com ponto indicador pulsante, linha conectora e tecla de atalho destacada em estilo keycap ao lado do rótulo da ação.",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 3.5,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": true,
+      "editable_layers": ["Label", "ShortcutKey"],
+      "essential_controls": [
+        { "name": "Label", "type": "text", "default": "Dividir Clipe na Agulha" },
+        { "name": "ShortcutKey", "type": "text", "default": "Ctrl + K" },
+        { "name": "AccentColor", "type": "color", "default": "#38BDF8" }
+      ],
+      "recommended_sfx": ["crystal_chime_hit"],
+      "tags": ["tutorial", "atalho", "shortcut", "keycap", "pointer", "screencast", "educacao"]
+    },
+    {
+      "id": "podcast_speaker_badge",
+      "file": "podcast_speaker_badge.ectemplate",
+      "format": "ectemplate",
+      "category": "podcast",
+      "description": "Badge elegante para identificação de host ou convidado de podcast no canto inferior esquerdo com barra vertical coral, indicador pulsante e arroba social.",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 4.5,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": true,
+      "editable_layers": ["SpeakerName", "Handle", "Role"],
+      "essential_controls": [
+        { "name": "SpeakerName", "type": "text", "default": "Marina Almeida" },
+        { "name": "Handle", "type": "text", "default": "@marina.almeida" },
+        { "name": "Role", "type": "text", "default": "CONVIDADO ESPECIAL" },
+        { "name": "AccentColor", "type": "color", "default": "#F43F5E" }
+      ],
+      "recommended_sfx": ["cinematic_whoosh"],
+      "tags": ["podcast", "speaker", "convidado", "host", "entrevista", "lower_third"]
+    },
+    {
+      "id": "stat_counter_kpi",
+      "file": "stat_counter_kpi.ectemplate",
+      "format": "ectemplate",
+      "category": "kpi",
+      "description": "Card analítico de métrica/KPI de alto impacto no quadrante superior direito com seta de crescimento, número em destaque, legenda e subtexto comparativo.",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 3.5,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": true,
+      "editable_layers": ["Value", "Caption", "Sublabel"],
+      "essential_controls": [
+        { "name": "Value", "type": "text", "default": "+248%" },
+        { "name": "Caption", "type": "text", "default": "RETENÇÃO DE AUDIÊNCIA" },
+        { "name": "Sublabel", "type": "text", "default": "Últimos 30 dias · Crescimento orgânico" },
+        { "name": "AccentColor", "type": "color", "default": "#10B981" }
+      ],
+      "recommended_sfx": ["crystal_chime_hit", "tension_riser"],
+      "tags": ["kpi", "metrica", "estatistica", "dados", "analytics", "negocios"]
+    },
+    {
+      "id": "quote_highlight_card",
+      "file": "quote_highlight_card.ectemplate",
+      "format": "ectemplate",
+      "category": "quote",
+      "description": "Card editorial centralizado para citações marcantes com aspas tipográficas douradas, barra vertical de destaque e assinatura do autor.",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 4.5,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": true,
+      "editable_layers": ["Quote", "Author"],
+      "essential_controls": [
+        { "name": "Quote", "type": "text", "default": "Design é como funciona, não apenas como parece." },
+        { "name": "Author", "type": "text", "default": "STEVE JOBS · REFERÊNCIA EDITORIAL" },
+        { "name": "AccentColor", "type": "color", "default": "#F59E0B" }
+      ],
+      "recommended_sfx": ["celestial_pad_d", "cinematic_whoosh"],
+      "tags": ["quote", "citacao", "editorial", "documentario", "frase", "depoimento"]
+    },
+    {
+      "id": "progress_bar_minimal",
+      "file": "progress_bar_minimal.ectemplate",
+      "format": "ectemplate",
+      "category": "ui",
+      "description": "Barra de progresso/retenção minimalista animada continuamente de 0% a 100% na base da tela com indicador luminoso e pílula de rótulo flutuante.",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "default_duration_s": 5.0,
+      "aspect_ratios": ["16:9"],
+      "responsive_time": false,
+      "editable_layers": ["Label"],
+      "essential_controls": [
+        { "name": "Label", "type": "text", "default": "PARTE 1 · VISÃO GERAL" },
+        { "name": "BarColor", "type": "color", "default": "#38BDF8" }
+      ],
+      "recommended_sfx": ["cinematic_whoosh"],
+      "tags": ["progress", "barra", "retencao", "ui", "hud", "tutorial", "tempo"]
+    }
+  ]
+}

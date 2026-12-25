@@ -1,8 +1,14 @@
 use crate::effects::installed_filter_set;
 use crate::error::{AppError, AppResult};
 use crate::media::detect_silence;
-use crate::mlt::{parse_xml, parse_xml_time, serialize_xml_fragment, MltProject, XmlElement, XmlNode};
-use crate::timecode::{frames_to_seconds, linear_to_db, parse_time_value, seconds_to_frames};
+use crate::mlt::{
+    parse_xml, parse_xml_time, serialize_xml_fragment, split_timewarp_resource, MltProject,
+    XmlElement, XmlNode,
+};
+use crate::timecode::{
+    exclusive_end_to_inclusive_out, frames_to_seconds, linear_to_db, parse_time_value,
+    seconds_to_frames,
+};
 use crate::tools::{opt_bool, opt_f64, opt_str, push_filter_to_target, req_str};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -489,7 +495,7 @@ pub fn update_title_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> 
                 updated_fields.push("text");
             }
             if let Some(size) = args.get("font_size").and_then(Value::as_i64) {
-                prod.set_prop("size", size.to_string());
+                prod.set_prop("size", size.max(8).to_string());
                 updated_fields.push("font_size");
             }
             if let Some(family) = opt_str(args, "font_family") {
@@ -505,7 +511,7 @@ pub fn update_title_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> 
                 updated_fields.push("bg_color");
             }
             if let Some(outline) = args.get("outline").and_then(Value::as_i64) {
-                prod.set_prop("outline", outline.to_string());
+                prod.set_prop("outline", outline.max(0).to_string());
                 updated_fields.push("outline");
             }
             if let Some(ol_color) = opt_str(args, "outline_color") {
@@ -627,8 +633,11 @@ pub fn update_title_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> 
                         }
                     }
 
-                    // Recalculate position/box only when alignment is explicitly requested
-                    if ha_opt.is_some() || va_opt.is_some() {
+                    // Recalculate box dimensions whenever text, font_size, or alignment changes;
+                    // update <position> x/y only when halign/valign is explicitly requested.
+                    let text_or_size_changed =
+                        updated_fields.contains(&"text") || updated_fields.contains(&"font_size");
+                    if text_or_size_changed || ha_opt.is_some() || va_opt.is_some() {
                         let (new_x, new_y, box_w, box_h) = compute_title_box_and_pos(
                             canvas_w,
                             canvas_h,
@@ -641,28 +650,30 @@ pub fn update_title_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> 
                             content.set_attr("box-width", box_w.to_string());
                             content.set_attr("box-height", box_h.to_string());
                         }
-                        let pos_idx = item
-                            .children
-                            .iter()
-                            .position(|n| matches!(n, XmlNode::Element(e) if e.name == "position"));
-                        if let Some(pi) = pos_idx {
-                            if let Some(XmlNode::Element(pos_el)) = item.children.get_mut(pi) {
-                                if ha_opt.is_some() {
-                                    pos_el.set_attr("x", new_x.to_string());
+                        if ha_opt.is_some() || va_opt.is_some() {
+                            let pos_idx = item
+                                .children
+                                .iter()
+                                .position(|n| matches!(n, XmlNode::Element(e) if e.name == "position"));
+                            if let Some(pi) = pos_idx {
+                                if let Some(XmlNode::Element(pos_el)) = item.children.get_mut(pi) {
+                                    if ha_opt.is_some() {
+                                        pos_el.set_attr("x", new_x.to_string());
+                                    }
+                                    if va_opt.is_some() {
+                                        pos_el.set_attr("y", new_y.to_string());
+                                    }
                                 }
-                                if va_opt.is_some() {
-                                    pos_el.set_attr("y", new_y.to_string());
-                                }
+                            } else {
+                                let mut pos_el = XmlElement::with_attrs(
+                                    "position",
+                                    vec![("x", new_x.to_string()), ("y", new_y.to_string())],
+                                );
+                                let mut tf = XmlElement::new("transform");
+                                tf.set_text("1,0,0,0,1,0,0,0,1");
+                                pos_el.push_child(tf);
+                                item.children.insert(0, XmlNode::Element(pos_el));
                             }
-                        } else {
-                            let mut pos_el = XmlElement::with_attrs(
-                                "position",
-                                vec![("x", new_x.to_string()), ("y", new_y.to_string())],
-                            );
-                            let mut tf = XmlElement::new("transform");
-                            tf.set_text("1,0,0,0,1,0,0,0,1");
-                            pos_el.push_child(tf);
-                            item.children.insert(0, XmlNode::Element(pos_el));
                         }
                     }
                 }
@@ -1010,7 +1021,7 @@ pub fn duck_audio_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
     } else {
         let voice_track = opt_str(args, "voice_track").unwrap_or("A1");
         let voice_pl_id = proj.resolve_track_id(voice_track)?;
-        let voice_clips: Vec<(String, f64, f64, f64)> = {
+        let voice_clips: Vec<(String, f64, f64, f64, f64)> = {
             let pl = proj
                 .root
                 .find_child_with_attr("playlist", "id", &voice_pl_id)
@@ -1027,8 +1038,26 @@ pub fn duck_audio_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
                         let in_s = frames_to_seconds(in_f, fps);
                         let dur_s = frames_to_seconds(out_f.saturating_sub(in_f) + 1, fps);
                         if let Some(pid) = child.attr("producer") {
-                            if let Some(res) = proj.find_producer(pid).and_then(|p| p.get_prop("resource")) {
-                                list.push((res, cursor_s, in_s, in_s + dur_s));
+                            if let Some(prod) = proj.find_producer(pid) {
+                                if let Some(res) = prod.get_prop("resource") {
+                                    let (tw_prefix, _) = split_timewarp_resource(&res);
+                                    let speed = tw_prefix
+                                        .as_deref()
+                                        .and_then(|p| {
+                                            let s = p.strip_prefix("timewarp:").unwrap_or(p);
+                                            s.strip_suffix(':').unwrap_or(s).parse::<f64>().ok()
+                                        })
+                                        .or_else(|| {
+                                            if prod.get_prop("mlt_service").as_deref() == Some("timewarp") {
+                                                prod.get_prop("warp_speed").and_then(|s| s.parse::<f64>().ok())
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .filter(|s| s.is_finite() && *s > 0.0)
+                                        .unwrap_or(1.0);
+                                    list.push((res, cursor_s, in_s, in_s + dur_s, speed));
+                                }
                             }
                         }
                         cursor_s += dur_s;
@@ -1046,7 +1075,7 @@ pub fn duck_audio_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
         }
 
         let mut silence_cache: HashMap<String, Value> = HashMap::new();
-        for (raw_resource, tl_start, clip_in_s, clip_out_s) in voice_clips {
+        for (raw_resource, tl_start, clip_in_s, clip_out_s, speed) in voice_clips {
             let media_res = proj.resolve_resource_path(&raw_resource);
             let det = if let Some(cached) = silence_cache.get(&media_res) {
                 cached.clone()
@@ -1057,8 +1086,8 @@ pub fn duck_audio_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
             };
             if let Some(arr) = det.get("speech_segments").and_then(Value::as_array) {
                 for seg in arr {
-                    let st = seg.get("start_s").and_then(Value::as_f64).unwrap_or(0.0);
-                    let en = seg.get("end_s").and_then(Value::as_f64).unwrap_or(0.0);
+                    let st = seg.get("start_s").and_then(Value::as_f64).unwrap_or(0.0) / speed;
+                    let en = seg.get("end_s").and_then(Value::as_f64).unwrap_or(0.0) / speed;
                     let clipped_st = st.max(clip_in_s);
                     let clipped_en = en.min(clip_out_s);
                     if clipped_en > clipped_st + 0.02 {
@@ -1093,38 +1122,81 @@ pub fn duck_audio_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
     // 3. Build keyframe ramp pairs in dB (MLT volume.level expects decibels: 0 dB = unity, -12 dB ≈ 0.25)
     let normal_db = linear_to_db(normal_vol);
     let duck_db = linear_to_db(duck_vol);
-    let mut clip_tl_start_f = 0u64;
-    let mut clip_in_f = 0u64;
-    if let Some(idx) = entry_idx_opt {
-        if let Some(fp) = capture_entry_fingerprint(proj, &music_pl_id, idx) {
-            clip_tl_start_f = fp.start_f;
-            clip_in_f = fp.in_f;
+    let clip_window: Option<(u64, u64, u64, f64, f64)> = if let Some(idx) = entry_idx_opt {
+        let fp = capture_entry_fingerprint(proj, &music_pl_id, idx).ok_or_else(|| {
+            AppError::invalid_arg(format!("entry_index {idx} fora do intervalo em '{music_pl_id}'."))
+        })?;
+        if !fp.is_entry {
+            return Err(AppError::invalid_arg(format!(
+                "entry_index {idx} em '{music_pl_id}' não é um clipe ('entry')."
+            )));
+        }
+        let clip_dur_f = fp.out_f.saturating_sub(fp.in_f) + 1;
+        let tl_start_s = frames_to_seconds(fp.start_f, fps);
+        let tl_end_s = frames_to_seconds(fp.start_f.saturating_add(clip_dur_f), fps);
+        Some((fp.start_f, fp.in_f, fp.out_f, tl_start_s, tl_end_s))
+    } else {
+        None
+    };
+
+    if let Some((_, _, _, clip_tl_start_s, clip_tl_end_s)) = clip_window {
+        merged = merged
+            .into_iter()
+            .filter_map(|(st, en)| {
+                let cs = st.max(clip_tl_start_s);
+                let ce = en.min(clip_tl_end_s);
+                if ce > cs + 0.02 {
+                    Some((cs, ce))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if merged.is_empty() {
+            return Err(AppError::process(format!(
+                "Nenhum segmento de fala sobrepõe a janela do clipe alvo ([{clip_tl_start_s:.3}s, {clip_tl_end_s:.3}s])."
+            )));
         }
     }
+
+    let win_start_s = clip_window.map(|w| w.3).unwrap_or(0.0);
+    let win_end_s = clip_window.map(|w| w.4);
+
     let to_target_frame = |tl_s: f64| -> u64 {
         let tl_f = seconds_to_frames(tl_s.max(0.0), fps);
-        if entry_idx_opt.is_some() {
-            clip_in_f.saturating_add(tl_f.saturating_sub(clip_tl_start_f))
+        if let Some((clip_tl_start_f, clip_in_f, clip_out_f, _, _)) = clip_window {
+            clip_in_f
+                .saturating_add(tl_f.saturating_sub(clip_tl_start_f))
+                .min(clip_out_f)
         } else {
             tl_f
         }
     };
 
     let mut points: Vec<(u64, f64)> = Vec::new();
-    let first_ramp_start = (merged[0].0 - attack_s).max(0.0);
-    if first_ramp_start > 0.01 {
-        points.push((to_target_frame(0.0), normal_db));
+    let first_ramp_start = (merged[0].0 - attack_s).max(win_start_s);
+    if first_ramp_start > win_start_s + 0.01 {
+        points.push((to_target_frame(win_start_s), normal_db));
     }
 
     for &(st, en) in &merged {
-        let pre = (st - attack_s).max(0.0);
-        let post = en + release_s;
-        if pre > 0.001 {
-            points.push((to_target_frame(pre), normal_db));
+        let pre = (st - attack_s).max(win_start_s);
+        let post = match win_end_s {
+            Some(we) => (en + release_s).min(we),
+            None => en + release_s,
+        };
+        let pre_f = to_target_frame(pre);
+        let st_f = to_target_frame(st);
+        let en_f = to_target_frame(en);
+        let post_f = to_target_frame(post);
+        if pre_f < st_f {
+            points.push((pre_f, normal_db));
         }
-        points.push((to_target_frame(st), duck_db));
-        points.push((to_target_frame(en), duck_db));
-        points.push((to_target_frame(post), normal_db));
+        points.push((st_f, duck_db));
+        points.push((en_f, duck_db));
+        if post_f > en_f {
+            points.push((post_f, normal_db));
+        }
     }
 
     // Sort and collapse identical frames cleanly
@@ -1192,7 +1264,21 @@ pub fn parse_optional_nullable_frame(args: &Value, key: &str, fps: f64) -> Optio
         None => None,
         Some(Value::Null) => Some(None),
         Some(Value::String(s)) if s.trim().is_empty() => Some(None),
-        Some(v) => Some(Some(seconds_to_frames(parse_time_value(Some(v), fps), fps))),
+        Some(v) => {
+            let s = parse_time_value(Some(v), fps);
+            let frame = if key == "out_tc" {
+                let in_f = args
+                    .get("in_tc")
+                    .filter(|iv| !iv.is_null())
+                    .filter(|iv| !matches!(iv, Value::String(st) if st.trim().is_empty()))
+                    .map(|iv| seconds_to_frames(parse_time_value(Some(iv), fps), fps))
+                    .unwrap_or(0);
+                exclusive_end_to_inclusive_out(in_f, s, fps)
+            } else {
+                seconds_to_frames(s, fps)
+            };
+            Some(Some(frame))
+        }
     }
 }
 
@@ -1636,5 +1722,144 @@ mod tests {
         assert_eq!(res["mlt_service"], json!("qtext"));
         assert_eq!(res["text"], json!("New"));
         assert_eq!(proj.find_producer("q1").unwrap().get_prop("size").as_deref(), Some("56"));
+
+        // Clamping: font_size < 8 -> 8, outline < 0 -> 0
+        update_title_op(
+            &mut proj,
+            &json!({
+                "producer_id": "q1",
+                "font_size": 2,
+                "outline": -5
+            }),
+        )
+        .unwrap();
+        assert_eq!(proj.find_producer("q1").unwrap().get_prop("size").as_deref(), Some("8"));
+        assert_eq!(proj.find_producer("q1").unwrap().get_prop("outline").as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn update_title_recalculates_box_when_text_or_size_changes_without_align() {
+        let mut proj = MltProject::create_new(
+            PathBuf::from("kdenlivetitle_box.kdenlive"),
+            1920,
+            1080,
+            30,
+            1,
+            709,
+            None,
+            2,
+            1,
+        );
+        let prod = create_kdenlivetitle_producer(
+            &proj,
+            "title1",
+            90,
+            "Hi",
+            "Sans",
+            32,
+            "#FFFFFFFF",
+            "#00000000",
+            0,
+            "#FF000000",
+            "center",
+            "bottom",
+        );
+        proj.insert_producer(prod);
+        let orig_dom = parse_xml(&proj.find_producer("title1").unwrap().get_prop("xmldata").unwrap()).unwrap();
+        let orig_w: u32 = orig_dom
+            .find_child("item").unwrap()
+            .find_child("content").unwrap()
+            .attr("box-width").unwrap()
+            .parse().unwrap();
+
+        update_title_op(
+            &mut proj,
+            &json!({
+                "producer_id": "title1",
+                "text": "Um Título Muito Mais Longo Com Duas\nLinhas Diferentes",
+                "font_size": 72
+            }),
+        )
+        .unwrap();
+        let new_dom = parse_xml(&proj.find_producer("title1").unwrap().get_prop("xmldata").unwrap()).unwrap();
+        let new_content = new_dom.find_child("item").unwrap().find_child("content").unwrap();
+        let new_w: u32 = new_content.attr("box-width").unwrap().parse().unwrap();
+        let new_h: u32 = new_content.attr("box-height").unwrap().parse().unwrap();
+        assert!(new_w > orig_w, "box-width must grow when text/font_size increases ({new_w} <= {orig_w})");
+        assert!(new_h >= 144, "box-height must account for 2 lines at 72px ({new_h})");
+    }
+
+    #[test]
+    fn duck_audio_clips_speech_to_offset_entry_window() {
+        let mut proj = MltProject::create_new(
+            PathBuf::from("duck_offset.kdenlive"),
+            1920,
+            1080,
+            30,
+            1,
+            709,
+            None,
+            1,
+            2,
+        );
+        let mut p = XmlElement::with_attrs(
+            "producer",
+            vec![("id", "music1".to_string()), ("in", "0".to_string()), ("out", "599".to_string())],
+        );
+        p.set_prop("mlt_service", "tone");
+        p.set_prop("length", "600");
+        proj.insert_producer(p);
+
+        // Music clip placed at timeline [10.0s..15.0s] with source frames [30..179] (5.0s)
+        let pl = proj.playlist_mut("track_a2").unwrap();
+        pl.push_child(XmlElement::with_attrs("blank", vec![("length", "300".to_string())]));
+        pl.push_child(XmlElement::with_attrs(
+            "entry",
+            vec![
+                ("producer", "music1".to_string()),
+                ("in", "30".to_string()),
+                ("out", "179".to_string()),
+            ],
+        ));
+
+        let res = duck_audio_op(
+            &mut proj,
+            &json!({
+                "music_track": "A2",
+                "entry_index": 1,
+                "speech_segments": [
+                    { "start_s": 1.0, "end_s": 4.0 },
+                    { "start_s": 8.0, "end_s": 12.0 },
+                    { "start_s": 14.0, "end_s": 20.0 }
+                ]
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(res["status"], json!("audio_ducked"));
+        assert_eq!(res["speech_windows_count"], json!(2));
+        let expr = res["expression"].as_str().unwrap();
+        let frames: Vec<u64> = expr
+            .split(';')
+            .map(|pair| pair.split('=').next().unwrap().parse::<u64>().unwrap())
+            .collect();
+        assert!(frames.iter().all(|&f| (30..=179).contains(&f)), "all frames must be in [30..=179]: {expr}");
+        // Should start ducked at frame 30 and remain ducked at frame 179
+        assert!(expr.starts_with("30=-12.04"), "expected ducked start at frame 30: {expr}");
+        assert!(expr.ends_with("179=-12.04"), "expected ducked end at frame 179: {expr}");
+    }
+
+    #[test]
+    fn parse_optional_nullable_frame_handles_out_tc_inclusive() {
+        let args = json!({ "in_tc": 1.0, "out_tc": 4.0 });
+        assert_eq!(parse_optional_nullable_frame(&args, "in_tc", 30.0), Some(Some(30)));
+        assert_eq!(parse_optional_nullable_frame(&args, "out_tc", 30.0), Some(Some(119)));
+
+        let clear = json!({ "in_tc": null, "out_tc": "" });
+        assert_eq!(parse_optional_nullable_frame(&clear, "in_tc", 30.0), Some(None));
+        assert_eq!(parse_optional_nullable_frame(&clear, "out_tc", 30.0), Some(None));
+
+        let absent = json!({});
+        assert_eq!(parse_optional_nullable_frame(&absent, "out_tc", 30.0), None);
     }
 }

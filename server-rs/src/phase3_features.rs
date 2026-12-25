@@ -1,7 +1,13 @@
 use crate::error::{AppError, AppResult};
-use crate::mlt::{norm_path, parse_srt, MltProject, SubtitleCue};
-use crate::timecode::parse_time_value;
-use crate::tools::{opt_bool, opt_f64, opt_i32, opt_str, opt_usize, push_filter_to_target, req_str};
+use crate::mlt::{
+    atomic_write_bytes, is_generative_service, norm_path, parse_srt, MltProject, SubtitleCue,
+    XmlNode,
+};
+use crate::timecode::{exclusive_end_to_inclusive_out, parse_time_value, seconds_to_frames};
+use crate::tools::{
+    opt_bool, opt_f64, opt_i32, opt_str, opt_usize, push_filter_to_target,
+    push_filter_to_target_frames, req_str,
+};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,6 +54,12 @@ pub fn export_chapters_op(args: &Value) -> AppResult<Value> {
 
     if let Some(out_raw) = opt_str(args, "output_path") {
         let out_p = PathBuf::from(out_raw);
+        if crate::media::paths_refer_to_same_file(&out_p, Path::new(project_path)) {
+            return Err(AppError::invalid_arg(
+                "output_path não pode coincidir com project_path (recusado para não sobrescrever o arquivo .kdenlive).",
+            )
+            .with_hint("Informe um caminho separado (ex.: chapters.txt, chapters.ffmetadata ou chapters.json)."));
+        }
         if let Some(parent) = out_p.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
@@ -137,19 +149,22 @@ pub fn add_chroma_key_op(proj: &mut MltProject, args: &Value) -> AppResult<Value
         }
     }
 
+    let in_f = in_s.map(|s| seconds_to_frames(s, fps));
+    let out_f = out_s.map(|s| exclusive_end_to_inclusive_out(in_f.unwrap_or(0), s, fps));
+
     let mut ck_params = Map::new();
     ck_params.insert("av.color".to_string(), json!(key_color));
     ck_params.insert("av.similarity".to_string(), json!(format!("{similarity:.4}")));
     ck_params.insert("av.blend".to_string(), json!(format!("{blend:.4}")));
 
-    let (resolved_pl, ck_filter_id) = push_filter_to_target(
+    let (resolved_pl, ck_filter_id) = push_filter_to_target_frames(
         proj,
         &pl_id,
         entry_idx_opt,
         "avfilter.chromakey",
         &ck_params,
-        in_s,
-        out_s,
+        in_f,
+        out_f,
     )?;
 
     let mut despill_filter_id: Option<String> = None;
@@ -157,14 +172,14 @@ pub fn add_chroma_key_op(proj: &mut MltProject, args: &Value) -> AppResult<Value
         let mut ds_params = Map::new();
         ds_params.insert("av.type".to_string(), json!(despill_type));
         ds_params.insert("av.mix".to_string(), json!(format!("{despill_mix:.3}")));
-        let (_, ds_id) = push_filter_to_target(
+        let (_, ds_id) = push_filter_to_target_frames(
             proj,
             &resolved_pl,
             entry_idx_opt,
             "avfilter.despill",
             &ds_params,
-            in_s,
-            out_s,
+            in_f,
+            out_f,
         )?;
         despill_filter_id = Some(ds_id);
     }
@@ -206,7 +221,7 @@ struct AssStyleConfig {
     uppercase: bool,
 }
 
-/// Converts `#RRGGBB`, `#AARRGGBB`, named colors or existing `&HAABBGGRR` into ASS color `&HAABBGGRR`.
+/// Converts `#RGB`, `#RGBA`, `#RRGGBB`, `#AARRGGBB`, named colors or existing `&HAABBGGRR` into ASS color `&HAABBGGRR`.
 /// Note: ASS alpha is inverted (`00` = opaque, `FF` = fully transparent).
 pub fn hex_to_ass_color(raw: &str) -> String {
     let s = raw.trim();
@@ -219,23 +234,46 @@ pub fn hex_to_ass_color(raw: &str) -> String {
         .or_else(|| s.strip_prefix("0X"))
     {
         let h = hex.trim();
-        let pb = |slice: &str| u8::from_str_radix(slice, 16).ok();
-        match h.len() {
-            6 => {
-                if let (Some(r), Some(g), Some(b)) = (pb(&h[0..2]), pb(&h[2..4]), pb(&h[4..6])) {
-                    return format!("&H00{b:02X}{g:02X}{r:02X}");
+        if h.is_ascii() {
+            let pb = |slice: &str| u8::from_str_radix(slice, 16).ok();
+            let expand = |slice: &str| u8::from_str_radix(slice, 16).ok().map(|v| v * 17);
+            match h.len() {
+                3 => {
+                    // Shorthand #RGB -> #RRGGBB (opaque)
+                    if let (Some(r), Some(g), Some(b)) =
+                        (expand(&h[0..1]), expand(&h[1..2]), expand(&h[2..3]))
+                    {
+                        return format!("&H00{b:02X}{g:02X}{r:02X}");
+                    }
                 }
-            }
-            8 => {
-                // Standard #AARRGGBB (FF=opaque) -> ASS alpha (255 - a)
-                if let (Some(a), Some(r), Some(g), Some(b)) =
-                    (pb(&h[0..2]), pb(&h[2..4]), pb(&h[4..6]), pb(&h[6..8]))
-                {
-                    let ass_a = 255u8.saturating_sub(a);
-                    return format!("&H{ass_a:02X}{b:02X}{g:02X}{r:02X}");
+                4 => {
+                    // Shorthand #RGBA -> #RRGGBBAA (F=opaque) -> ASS alpha (255 - a)
+                    if let (Some(r), Some(g), Some(b), Some(a)) = (
+                        expand(&h[0..1]),
+                        expand(&h[1..2]),
+                        expand(&h[2..3]),
+                        expand(&h[3..4]),
+                    ) {
+                        let ass_a = 255u8.saturating_sub(a);
+                        return format!("&H{ass_a:02X}{b:02X}{g:02X}{r:02X}");
+                    }
                 }
+                6 => {
+                    if let (Some(r), Some(g), Some(b)) = (pb(&h[0..2]), pb(&h[2..4]), pb(&h[4..6])) {
+                        return format!("&H00{b:02X}{g:02X}{r:02X}");
+                    }
+                }
+                8 => {
+                    // Standard #AARRGGBB (FF=opaque) -> ASS alpha (255 - a)
+                    if let (Some(a), Some(r), Some(g), Some(b)) =
+                        (pb(&h[0..2]), pb(&h[2..4]), pb(&h[4..6]), pb(&h[6..8]))
+                    {
+                        let ass_a = 255u8.saturating_sub(a);
+                        return format!("&H{ass_a:02X}{b:02X}{g:02X}{r:02X}");
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     match s.to_lowercase().as_str() {
@@ -538,6 +576,31 @@ pub fn add_styled_subtitles_op(proj: &mut MltProject, args: &Value) -> AppResult
         style.uppercase = up;
     }
 
+    // Validate track and entry_index BEFORE writing the .ass file to disk
+    let track = opt_str(args, "track").unwrap_or("V1");
+    let entry_idx_opt = args.get("entry_index").and_then(Value::as_u64).map(|v| v as usize);
+    let resolved_pl_id = proj.resolve_track_id(track)?;
+    {
+        let pl = proj
+            .root
+            .find_child_with_attr("playlist", "id", &resolved_pl_id)
+            .ok_or_else(|| AppError::not_found(format!("Playlist '{resolved_pl_id}' não encontrada.")))?;
+        if let Some(idx) = entry_idx_opt {
+            let indices = pl.playlist_item_indices();
+            let &raw_idx = indices.get(idx).ok_or_else(|| {
+                AppError::invalid_arg(format!("entry_index {idx} fora do intervalo."))
+            })?;
+            match pl.children.get(raw_idx) {
+                Some(XmlNode::Element(el)) if el.name == "entry" => {}
+                _ => {
+                    return Err(AppError::invalid_arg(format!(
+                        "entry_index {idx} não é um clipe ('entry')."
+                    )));
+                }
+            }
+        }
+    }
+
     let ass_path: PathBuf = if let Some(out_raw) = opt_str(args, "ass_output_path") {
         PathBuf::from(out_raw)
     } else {
@@ -557,20 +620,29 @@ pub fn add_styled_subtitles_op(proj: &mut MltProject, args: &Value) -> AppResult
         base_dir.join(format!("{stem}_subtitles.ass"))
     };
 
-    if let Some(parent) = ass_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
+    if crate::media::paths_refer_to_same_file(&ass_path, &proj.path) {
+        return Err(AppError::invalid_arg(
+            "ass_output_path não pode coincidir com project_path (recusado para não sobrescrever o arquivo .kdenlive).",
+        )
+        .with_hint("Informe um caminho .ass separado."));
     }
+
     let ass_doc = build_ass_document(width, height, &style, &cues);
-    fs::write(&ass_path, ass_doc)?;
+    atomic_write_bytes(&ass_path, ass_doc.as_bytes())?;
 
     let norm_ass = norm_path(&ass_path);
-    let track = opt_str(args, "track").unwrap_or("V1");
-    let entry_idx_opt = args.get("entry_index").and_then(Value::as_u64).map(|v| v as usize);
 
     let mut params = Map::new();
     params.insert("av.filename".to_string(), json!(norm_ass));
-    let (resolved_pl, flt_id) =
-        push_filter_to_target(proj, track, entry_idx_opt, "avfilter.ass", &params, None, None)?;
+    let (resolved_pl, flt_id) = push_filter_to_target(
+        proj,
+        &resolved_pl_id,
+        entry_idx_opt,
+        "avfilter.ass",
+        &params,
+        None,
+        None,
+    )?;
 
     Ok(json!({
         "status": "styled_subtitles_added",
@@ -618,6 +690,14 @@ pub fn swap_proxy_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
                 AppError::not_found(format!("Producer '{pid}' não encontrado no projeto."))
                     .with_hint("Use kdenlive_inspect_project para verificar os IDs em media_bin.")
             })?;
+
+            let mlt_service = prod.get_prop("mlt_service").unwrap_or_default();
+            if is_generative_service(&mlt_service) {
+                return Err(AppError::invalid_arg(format!(
+                    "Producer '{pid}' usa serviço generativo '{mlt_service}' e não suporta troca para proxy."
+                ))
+                .with_hint("Use kdenlive_swap_proxy apenas em producers de mídia (vídeo, áudio ou imagem)."));
+            }
 
             let current_res = prod.get_prop("resource").unwrap_or_default();
             if current_res.trim().is_empty() {
@@ -888,6 +968,12 @@ mod tests {
         assert_eq!(hex_to_ass_color("#00FF00"), "&H0000FF00");
         assert_eq!(hex_to_ass_color("#80112233"), "&H7F332211");
         assert_eq!(hex_to_ass_color("&H00112233"), "&H00112233");
+        // 3-digit (#RGB) and 4-digit (#RGBA) shorthand hex
+        assert_eq!(hex_to_ass_color("#F00"), "&H000000FF");
+        assert_eq!(hex_to_ass_color("#0F8"), "&H0088FF00");
+        assert_eq!(hex_to_ass_color("#F00F"), "&H000000FF");
+        assert_eq!(hex_to_ass_color("#F000"), "&HFF0000FF");
+        assert_eq!(hex_to_ass_color("#0F08"), "&H7700FF00");
     }
 
     #[test]
@@ -928,9 +1014,11 @@ mod tests {
         assert_eq!(filters[0].get_prop("mlt_service").as_deref(), Some("avfilter.chromakey"));
         assert_eq!(filters[0].get_prop("av.color").as_deref(), Some("0x0000FF"));
         assert_eq!(filters[0].attr("in"), Some("30"));
-        assert_eq!(filters[0].attr("out"), Some("120"));
+        assert_eq!(filters[0].attr("out"), Some("119"));
         assert_eq!(filters[1].get_prop("mlt_service").as_deref(), Some("avfilter.despill"));
         assert_eq!(filters[1].get_prop("av.type").as_deref(), Some("blue"));
+        assert_eq!(filters[1].attr("in"), Some("30"));
+        assert_eq!(filters[1].attr("out"), Some("119"));
     }
 
     #[test]
@@ -1114,5 +1202,92 @@ mod tests {
         let ck = schemas.iter().find(|s| s["name"] == "kdenlive_add_chroma_key").unwrap();
         assert!(ck["inputSchema"]["properties"]["in_tc"]["oneOf"].is_array());
         assert!(ck["inputSchema"]["properties"]["out_tc"]["oneOf"].is_array());
+    }
+
+    #[test]
+    fn add_styled_subtitles_validates_target_before_writing_ass() {
+        let base = std::env::temp_dir().join(format!("kdenlive_ass_atomic_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&base).unwrap();
+        let srt_path = base.join("captions.srt");
+        fs::write(&srt_path, "1\n00:00:00,500 --> 00:00:02,000\nOi\n").unwrap();
+        let ass_out = base.join("should_not_exist.ass");
+        let mut proj = MltProject::create_new(base.join("p.kdenlive"), 1920, 1080, 30, 1, 709, None, 1, 1);
+
+        // Invalid track
+        let err1 = add_styled_subtitles_op(
+            &mut proj,
+            &json!({
+                "srt_path": srt_path.to_string_lossy(),
+                "track": "V99",
+                "ass_output_path": ass_out.to_string_lossy()
+            }),
+        );
+        assert!(err1.is_err());
+        assert!(!ass_out.exists(), ".ass file must not be written when track is invalid");
+
+        // Invalid entry_index
+        let err2 = add_styled_subtitles_op(
+            &mut proj,
+            &json!({
+                "srt_path": srt_path.to_string_lossy(),
+                "track": "V1",
+                "entry_index": 5,
+                "ass_output_path": ass_out.to_string_lossy()
+            }),
+        );
+        assert!(err2.is_err());
+        assert!(!ass_out.exists(), ".ass file must not be written when entry_index is out of bounds");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_chapters_refuses_to_overwrite_project_file() {
+        let base = std::env::temp_dir().join(format!("kdenlive_chap_safe_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&base).unwrap();
+        let proj_path = base.join("safe.kdenlive");
+        let p_str = proj_path.to_string_lossy().to_string();
+        let mut proj = MltProject::create_new(proj_path.clone(), 1920, 1080, 30, 1, 709, None, 1, 1);
+        proj.add_marker(0.0, "Intro", 0).unwrap();
+        proj.save().unwrap();
+        let before = fs::read_to_string(&proj_path).unwrap();
+
+        let err = export_chapters_op(&json!({
+            "project_path": p_str,
+            "format": "youtube",
+            "output_path": p_str
+        }));
+        assert!(err.is_err(), "export_chapters_op must refuse overwriting project_path");
+        assert_eq!(fs::read_to_string(&proj_path).unwrap(), before);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn swap_proxy_rejects_generative_producers() {
+        let base = std::env::temp_dir().join(format!("kdenlive_proxy_gen_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&base).unwrap();
+        let proxy_file = base.join("proxy.mp4");
+        fs::write(&proxy_file, b"proxy").unwrap();
+
+        let mut proj = MltProject::create_new(base.join("p.kdenlive"), 1920, 1080, 30, 1, 709, None, 1, 1);
+        let mut color = XmlElement::with_attrs(
+            "producer",
+            vec![("id", "col1".to_string()), ("in", "0".to_string()), ("out", "89".to_string())],
+        );
+        color.set_prop("mlt_service", "color");
+        color.set_prop("resource", "0x000000ff");
+        proj.insert_producer(color);
+
+        let err = swap_proxy_op(
+            &mut proj,
+            &json!({
+                "mode": "to_proxy",
+                "producer_id": "col1",
+                "proxy_path": proxy_file.to_string_lossy()
+            }),
+        );
+        assert!(err.is_err(), "swap_proxy_op must reject generative producers");
+        let _ = fs::remove_dir_all(&base);
     }
 }

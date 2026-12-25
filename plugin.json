@@ -1,11 +1,11 @@
 {
   "name": "kdenlive",
   "displayName": "Kdenlive Video Editor (Rust)",
-  "description": "Servidor MCP nativo em Rust (64 ferramentas) para edição completa de projetos Kdenlive (.kdenlive / MLT XML): undo/snapshots automáticos, legendas estilizadas ASS (Reels/Karaoke), chroma key + despill, estabilização vidstab 2-pass, proxy swap 1-clique, capítulos YouTube/FFmetadata, cancelamento cooperativo e progresso em tempo real, Resources/Prompts MCP, compatibilidade GUI multi-tractor e exportação GPU multiplataforma.",
-  "version": "0.7.2",
+  "description": "Servidor MCP nativo em Rust (81 ferramentas) para edição completa de projetos Kdenlive (.kdenlive / MLT XML) + ponte EffectCraft Motion Graphics + sistema unificado de Bibliotecas Locais e Provedores Externos Opcionais v0.10.0 (múltiplas pastas locais, auto-descoberta Kdenlive/EffectCraft, staging seguro 3D/glTF, provedores zero-auth opt-in com CREDITS.md automático, Dynamic Link ProRes 4444 RGBA, undo/snapshots, legendas ASS, chroma key + despill, proxy swap e exportação GPU).",
+  "version": "0.10.0",
   "suggestedPrompts": [
-    "Verifique meu ambiente, GPU e encoders de hardware suportados para o Kdenlive",
-    "Crie um projeto Kdenlive com preset youtube_1080p30 e remova automaticamente os silêncios do meu vídeo",
-    "Adicione legendas estilizadas estilo Reels/Karaoke a partir do meu .srt e exporte usando aceleração de GPU"
+    "Verifique meu ambiente, GPU, encoders de hardware e disponibilidade do EffectCraft para o Kdenlive",
+    "Crie um projeto Kdenlive com preset youtube_1080p30, remova silêncios e adicione lower thirds animados com EffectCraft",
+    "Adicione legendas estilizadas estilo Reels/Karaoke a partir do meu .srt, sincronize motion graphics nos marcadores e exporte usando aceleração de GPU"
   ]
 }

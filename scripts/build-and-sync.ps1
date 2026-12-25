@@ -1,18 +1,22 @@
 ﻿<#
 .SYNOPSIS
-    Compila o servidor Rust (kdenlive-mcp.exe), executa testes e sincroniza o plugin instalado do Antigravity.
+    Compila o servidor Rust (kdenlive-mcp.exe), executa testes, sincroniza o plugin instalado do Antigravity e opcionalmente configura o servidor MCP paralelo EffectCraft.
 .DESCRIPTION
     1. Localiza cargo.exe (PATH ou %USERPROFILE%\.cargo\bin).
     2. Valida consistência ESTRITA de versão entre server-rs/Cargo.toml e plugin.json (falha em caso de divergência).
     3. Executa `cargo test` (salvo -SkipTests) e `cargo build --release`.
-    4. Atualiza `bin/kdenlive-mcp.exe` no repositório e limpa backups `.old` desbloqueados.
-    5. Espelha `bin/`, `assets/`, `skills/`, `plugin.json`, `README.md` e `LICENSE` para o plugin instalado
-       (removendo arquivos obsoletos deletados do repo), preservando o `mcp_config.json` local do plugin.
+    4. Atualiza `bin/kdenlive-mcp.exe` no repositório e limpa backups `.old` desbloqueados (incluindo `kdenlive-mcp.exe.old`).
+    5. Espelha `bin/`, `assets/` (incluindo `assets/motion/*.ecproj`, `*.ectemplate` e `catalog.json`), `skills/`, `plugin.json`, `README.md` e `LICENSE` para o plugin instalado
+       (removendo arquivos obsoletos deletados do repo).
+    6. Quando `-ConfigureEffectCraft` for passado, localiza `effectcraft-cli.exe`, cria backup `mcp_config.json.bak` e atualiza o `mcp_config.json` do plugin instalado em modo Dual-MCP (`kdenlive` + `effectcraft`) com roots seguros (`<RepoRoot>/edits`, `<UserProfile>/Videos`, `<Temp>` e `-ExtraWriteRoots`, bloqueando a raiz do código-fonte). Sem `-ConfigureEffectCraft`, preserva o `mcp_config.json` local do plugin.
 #>
 [CmdletBinding()]
 param(
     [switch]$SkipTests,
     [switch]$NoSync,
+    [switch]$ConfigureEffectCraft,
+    [string[]]$ExtraWriteRoots = @(),
+    [string[]]$ExtraReadRoots = @(),
     [string]$PluginDir = (Join-Path $env:USERPROFILE ".gemini\config\plugins\kdenlive")
 )
 
@@ -38,6 +42,204 @@ function Resolve-Cargo {
     $defaultCargo = Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
     if (Test-Path $defaultCargo) { return $defaultCargo }
     throw "cargo.exe não encontrado no PATH nem em '$defaultCargo'. Instale o Rust com: winget install Rustlang.Rustup"
+}
+
+function ConvertTo-SlashPath {
+    param([Parameter(Mandatory)][string]$Path)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $slashed = $full -replace '\\', '/'
+    if ($slashed.Length -gt 3) {
+        $slashed = $slashed.TrimEnd('/')
+    }
+    return $slashed
+}
+
+function Resolve-EffectCraftCli {
+    $checked = [System.Collections.Generic.List[string]]::new()
+
+    if ($env:EFFECTCRAFT_CLI) {
+        $checked.Add("EFFECTCRAFT_CLI=$($env:EFFECTCRAFT_CLI)")
+        if (Test-Path -Path $env:EFFECTCRAFT_CLI -PathType Leaf) {
+            return (Resolve-Path $env:EFFECTCRAFT_CLI).Path
+        }
+    }
+
+    foreach ($cmdName in @("effectcraft-cli.exe", "effectcraft-cli")) {
+        $cmd = Get-Command $cmdName -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source -and (Test-Path -Path $cmd.Source -PathType Leaf)) {
+            return (Resolve-Path $cmd.Source).Path
+        }
+    }
+    $checked.Add("PATH (effectcraft-cli.exe)")
+
+    $candidates = @()
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\ArtCraft\EffectCraft\effectcraft-cli.exe")
+        $candidates += (Join-Path $env:LOCALAPPDATA "EffectCraft\effectcraft-cli.exe")
+    }
+    $candidates += "C:\Program Files\ArtCraft\EffectCraft\effectcraft-cli.exe"
+    if ($env:ProgramFiles) {
+        $pfCandidate = Join-Path $env:ProgramFiles "ArtCraft\EffectCraft\effectcraft-cli.exe"
+        if ($candidates -notcontains $pfCandidate) {
+            $candidates += $pfCandidate
+        }
+    }
+
+    foreach ($cand in $candidates) {
+        $checked.Add($cand)
+        if (Test-Path -Path $cand -PathType Leaf) {
+            return (Resolve-Path $cand).Path
+        }
+    }
+
+    # Busca fallback em instalações portáteis dentro de %LOCALAPPDATA%\EffectCraft
+    if ($env:LOCALAPPDATA) {
+        $localEcDir = Join-Path $env:LOCALAPPDATA "EffectCraft"
+        if (Test-Path -Path $localEcDir -PathType Container) {
+            $nested = Get-ChildItem -Path $localEcDir -Filter "effectcraft-cli.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($nested) {
+                return $nested.FullName
+            }
+        }
+    }
+
+    throw "effectcraft-cli.exe não encontrado. Locais verificados: $($checked -join '; '). Defina `$env:EFFECTCRAFT_CLI ou instale o EffectCraft."
+}
+
+function Update-PluginMcpConfig {
+    param(
+        [Parameter(Mandatory)][string]$PluginDir,
+        [Parameter(Mandatory)][string]$RepoRoot,
+        [string[]]$ExtraWriteRoots = @(),
+        [string[]]$ExtraReadRoots = @()
+    )
+
+    $ecCli = Resolve-EffectCraftCli
+    $kdenliveExeSlash = ConvertTo-SlashPath (Join-Path $PluginDir "bin\kdenlive-mcp.exe")
+    $ecCliSlash = ConvertTo-SlashPath $ecCli
+    $repoRootSlash = ConvertTo-SlashPath $RepoRoot
+
+    $editsDir = Join-Path $RepoRoot "edits"
+    if (-not (Test-Path -Path $editsDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $editsDir -Force | Out-Null
+    }
+    $videosDir = Join-Path $env:USERPROFILE "Videos"
+    $tempDir = [System.IO.Path]::GetTempPath()
+    $userProfileSlash = ConvertTo-SlashPath $env:USERPROFILE
+
+    $rawWriteRoots = [System.Collections.Generic.List[string]]::new()
+    $rawWriteRoots.Add($editsDir)
+    $rawWriteRoots.Add($videosDir)
+    $rawWriteRoots.Add($tempDir)
+    if ($ExtraWriteRoots) {
+        foreach ($extra in $ExtraWriteRoots) {
+            if (-not [string]::IsNullOrWhiteSpace($extra)) {
+                $rawWriteRoots.Add($extra)
+            }
+        }
+    }
+
+    $seenWriteRoots = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $writeRoots = [System.Collections.Generic.List[string]]::new()
+    foreach ($candidateRoot in $rawWriteRoots) {
+        $normalized = ConvertTo-SlashPath $candidateRoot
+        if ($normalized -ieq $repoRootSlash) {
+            throw "Por segurança, a raiz do código-fonte ('$repoRootSlash') não pode ser usada como --automation-write-root. Use '$repoRootSlash/edits' ou outro diretório de saída."
+        }
+        if ($seenWriteRoots.Add($normalized)) {
+            $writeRoots.Add($normalized)
+        }
+    }
+
+    $ecArgs = [System.Collections.Generic.List[string]]::new()
+    $ecArgs.Add("mcp")
+    $ecArgs.Add("--headless")
+    $ecArgs.Add("--gpu")
+    foreach ($wRoot in $writeRoots) {
+        $ecArgs.Add("--automation-write-root")
+        $ecArgs.Add($wRoot)
+    }
+
+    $rawReadRoots = [System.Collections.Generic.List[string]]::new()
+    $rawReadRoots.Add($env:USERPROFILE)
+    if ($ExtraReadRoots) {
+        foreach ($extraRead in $ExtraReadRoots) {
+            if (-not [string]::IsNullOrWhiteSpace($extraRead)) {
+                $rawReadRoots.Add($extraRead)
+            }
+        }
+    }
+    $libsConfigPath = Join-Path (Join-Path $env:USERPROFILE ".kdenlive-mcp") "libraries.json"
+    if (Test-Path -Path $libsConfigPath -PathType Leaf) {
+        try {
+            $libsDoc = Get-Content -Path $libsConfigPath -Raw | ConvertFrom-Json
+            if ($libsDoc -and $libsDoc.libraries) {
+                foreach ($libItem in $libsDoc.libraries) {
+                    if ($libItem.enabled -ne $false -and -not [string]::IsNullOrWhiteSpace($libItem.path) -and (Test-Path -Path $libItem.path -PathType Container)) {
+                        $rawReadRoots.Add($libItem.path)
+                    }
+                }
+            }
+        } catch {
+            Write-Warning "Não foi possível ler bibliotecas locais em $libsConfigPath ao configurar --automation-read-root."
+        }
+    }
+    $seenReadRoots = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $readRoots = [System.Collections.Generic.List[string]]::new()
+    foreach ($candidateRead in $rawReadRoots) {
+        $normRead = ConvertTo-SlashPath $candidateRead
+        if ($seenReadRoots.Add($normRead)) {
+            $readRoots.Add($normRead)
+            $ecArgs.Add("--automation-read-root")
+            $ecArgs.Add($normRead)
+        }
+    }
+
+    $mcpConfigPath = Join-Path $PluginDir "mcp_config.json"
+    $existingServers = [ordered]@{}
+    if (Test-Path -Path $mcpConfigPath -PathType Leaf) {
+        $backupPath = "$mcpConfigPath.bak"
+        Copy-Item -Path $mcpConfigPath -Destination $backupPath -Force
+        Write-Host "    Backup criado: $backupPath" -ForegroundColor DarkGray
+        try {
+            $parsed = Get-Content -Path $mcpConfigPath -Raw | ConvertFrom-Json
+            if ($parsed -and $parsed.mcpServers) {
+                foreach ($prop in $parsed.mcpServers.PSObject.Properties) {
+                    if ($prop.Name -ne "kdenlive" -and $prop.Name -ne "effectcraft") {
+                        $existingServers[$prop.Name] = $prop.Value
+                    }
+                }
+            }
+        } catch {
+            Write-Warning "Não foi possível ler servidores extras do mcp_config.json anterior (backup salvo em $backupPath)."
+        }
+    }
+
+    $servers = [ordered]@{
+        kdenlive = [ordered]@{
+            command = $kdenliveExeSlash
+            args    = @()
+        }
+        effectcraft = [ordered]@{
+            command = $ecCliSlash
+            args    = @($ecArgs.ToArray())
+        }
+    }
+    foreach ($extraKey in $existingServers.Keys) {
+        $servers[$extraKey] = $existingServers[$extraKey]
+    }
+
+    $configObj = [ordered]@{
+        mcpServers = $servers
+    }
+
+    $jsonText = ($configObj | ConvertTo-Json -Depth 10) + "`n"
+    [System.IO.File]::WriteAllText($mcpConfigPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
+
+    Write-Host "    mcp_config.json Dual-MCP atualizado em: $mcpConfigPath" -ForegroundColor Green
+    Write-Host "    EffectCraft CLI: $ecCliSlash" -ForegroundColor DarkGray
+    Write-Host "    Write roots: $($writeRoots -join ', ')" -ForegroundColor DarkGray
+    Write-Host "    Read roots:  $($readRoots -join ', ')" -ForegroundColor DarkGray
 }
 
 function Clear-OldBackups {
@@ -176,6 +378,7 @@ if (-not (Test-Path $BuiltExe)) {
 
 Write-Host "==> Atualizando binário do repositório: $RepoExe" -ForegroundColor Cyan
 $repoLocked = Copy-ExeSafe -Source $BuiltExe -Destination $RepoExe
+Clear-OldBackups -Directory $RepoBinDir
 if ($repoLocked) {
     Write-Warning "O binário do repositório estava em uso; versão anterior movida para .old."
 }
@@ -185,8 +388,10 @@ if (-not $NoSync) {
         Write-Warning "Pasta do plugin instalado não encontrada em '$PluginDir'. Pulando sync."
     } else {
         Write-Host "==> Sincronizando plugin instalado em: $PluginDir" -ForegroundColor Cyan
-        $pluginExe = Join-Path $PluginDir "bin\kdenlive-mcp.exe"
+        $pluginBinDir = Join-Path $PluginDir "bin"
+        $pluginExe = Join-Path $pluginBinDir "kdenlive-mcp.exe"
         $pluginLocked = Copy-ExeSafe -Source $BuiltExe -Destination $pluginExe
+        Clear-OldBackups -Directory $pluginBinDir
 
         foreach ($file in @("plugin.json", "README.md", "LICENSE")) {
             $srcFile = Join-Path $RepoRoot $file
@@ -200,12 +405,33 @@ if (-not $NoSync) {
             Sync-MirrorDirectory -Source $srcFolder -Destination $dstFolder
         }
 
-        Write-Host "    mcp_config.json local preservado." -ForegroundColor DarkGray
+        $dstMotionDir = Join-Path $PluginDir "assets\motion"
+        if (Test-Path -Path $dstMotionDir -PathType Container) {
+            $ecprojCount = @(Get-ChildItem -Path $dstMotionDir -Filter "*.ecproj" -File -ErrorAction SilentlyContinue).Count
+            $ectemplateCount = @(Get-ChildItem -Path $dstMotionDir -Filter "*.ectemplate" -File -ErrorAction SilentlyContinue).Count
+            $hasCatalog = Test-Path -Path (Join-Path $dstMotionDir "catalog.json") -PathType Leaf
+            Write-Host "    assets/motion sincronizado: $ecprojCount .ecproj, $ectemplateCount .ectemplate, catalog.json=$hasCatalog" -ForegroundColor DarkGray
+        }
+
+        if ($ConfigureEffectCraft) {
+            Write-Host "==> Configurando servidor MCP paralelo EffectCraft..." -ForegroundColor Cyan
+            Update-PluginMcpConfig -PluginDir $PluginDir -RepoRoot $RepoRoot -ExtraWriteRoots $ExtraWriteRoots -ExtraReadRoots $ExtraReadRoots
+        } else {
+            Write-Host "    mcp_config.json local preservado." -ForegroundColor DarkGray
+        }
+
         if ($pluginLocked) {
             Write-Warning "kdenlive-mcp.exe do plugin estava em execução (antigo movido para .old). Reinicie/recarregue o Antigravity para ativar a v$cargoVersion."
         } else {
             Write-Host "==> Plugin sincronizado com sucesso para v$cargoVersion!" -ForegroundColor Green
         }
+    }
+} elseif ($ConfigureEffectCraft) {
+    if (Test-Path $PluginDir) {
+        Write-Host "==> Configurando servidor MCP paralelo EffectCraft (-NoSync ativo)..." -ForegroundColor Cyan
+        Update-PluginMcpConfig -PluginDir $PluginDir -RepoRoot $RepoRoot -ExtraWriteRoots $ExtraWriteRoots
+    } else {
+        Write-Warning "Pasta do plugin instalado não encontrada em '$PluginDir'. Não foi possível configurar o EffectCraft."
     }
 }
 

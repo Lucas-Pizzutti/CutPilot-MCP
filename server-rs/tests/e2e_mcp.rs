@@ -50,11 +50,19 @@ struct McpClient {
 
 impl McpClient {
     fn spawn() -> Self {
+        Self::spawn_with_env(&[])
+    }
+
+    fn spawn_with_env(extra_env: &[(&str, &str)]) -> Self {
         let exe = env!("CARGO_BIN_EXE_kdenlive-mcp");
-        let mut child = Command::new(exe)
-            .stdin(Stdio::piped())
+        let mut cmd = Command::new(exe);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
             .spawn()
             .unwrap_or_else(|e| panic!("failed to spawn {exe}: {e}"));
         let stdin = child.stdin.take().expect("child stdin");
@@ -213,7 +221,7 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
 
     let res_resp = client.request(4, "resources/list", json!({}));
     let resources = res_resp["result"]["resources"].as_array().expect("resources array");
-    assert_eq!(resources.len(), 2, "expected 2 MCP resources: {res_resp}");
+    assert_eq!(resources.len(), 5, "expected 5 MCP resources: {res_resp}");
     let res_read_presets = client.request(41, "resources/read", json!({ "uri": "kdenlive://presets" }));
     assert_eq!(
         res_read_presets["result"]["contents"][0]["uri"],
@@ -224,10 +232,25 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         res_read_assets["result"]["contents"][0]["uri"],
         json!("kdenlive://assets")
     );
+    let res_read_catalog = client.request(43, "resources/read", json!({ "uri": "kdenlive://motion-catalog" }));
+    assert_eq!(
+        res_read_catalog["result"]["contents"][0]["uri"],
+        json!("kdenlive://motion-catalog")
+    );
+    let res_read_cookbook = client.request(44, "resources/read", json!({ "uri": "kdenlive://effectcraft-jsx-cookbook" }));
+    assert_eq!(
+        res_read_cookbook["result"]["contents"][0]["mimeType"],
+        json!("text/markdown")
+    );
+    let res_read_libs = client.request(45, "resources/read", json!({ "uri": "kdenlive://libraries" }));
+    assert_eq!(
+        res_read_libs["result"]["contents"][0]["uri"],
+        json!("kdenlive://libraries")
+    );
 
     let prompts_resp = client.request(5, "prompts/list", json!({}));
     let prompts = prompts_resp["result"]["prompts"].as_array().expect("prompts array");
-    assert_eq!(prompts.len(), 3, "expected 3 MCP prompts: {prompts_resp}");
+    assert_eq!(prompts.len(), 6, "expected 6 MCP prompts: {prompts_resp}");
     let prompt_get = client.request(
         51,
         "prompts/get",
@@ -236,15 +259,15 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
             "arguments": { "media_path": "demo.mp4", "style": "dinamico" }
         }),
     );
+    let edit_reels_text = prompt_get["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("expected non-empty text for edit-reels prompt");
     assert!(
-        prompt_get["result"]["messages"]
-            .as_array()
-            .map(|m| !m.is_empty())
-            .unwrap_or(false),
-        "expected non-empty messages for edit-reels prompt: {prompt_get}"
+        edit_reels_text.contains("kdenlive_add_styled_subtitles"),
+        "edit-reels prompt should recommend kdenlive_add_styled_subtitles: {edit_reels_text}"
     );
 
-    // Unsupported protocolVersion falls back to 2024-11-05
+    // Unsupported protocolVersion falls back to latest supported (2025-06-18)
     let fallback_init = client.request(
         6,
         "initialize",
@@ -252,15 +275,15 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
     );
     assert_eq!(
         fallback_init["result"]["protocolVersion"],
-        json!("2024-11-05")
+        json!("2025-06-18")
     );
 
-    // 1d. tools/list: exactly 64 unique tools, inputSchema.type == "object", zero empty `{}` schemas, coherent annotations
+    // 1d. tools/list: exactly 81 unique tools, inputSchema.type == "object", zero empty `{}` schemas, coherent annotations
     let tools_resp = client.request(7, "tools/list", json!({}));
     let tools = tools_resp["result"]["tools"]
         .as_array()
         .expect("result.tools array");
-    assert_eq!(tools.len(), 64, "expected exactly 64 MCP tools");
+    assert_eq!(tools.len(), 81, "expected exactly 81 MCP tools");
 
     let expected_read_only: HashSet<&str> = [
         "kdenlive_check_environment",
@@ -277,6 +300,10 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_analyze_audio",
         "kdenlive_detect_beats",
         "kdenlive_list_snapshots",
+        "kdenlive_inspect_effectcraft",
+        "kdenlive_list_motion_graphics",
+        "kdenlive_list_libraries",
+        "kdenlive_search_library",
     ]
     .into_iter()
     .collect();
@@ -299,6 +326,11 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_render_preview",
         "kdenlive_render_contact_sheet",
         "kdenlive_generate_filmstrip",
+        "kdenlive_render_effectcraft",
+        "kdenlive_clean_motion_cache",
+        "kdenlive_update_motion_graphic",
+        "kdenlive_create_effectcraft_template",
+        "kdenlive_remove_library",
     ]
     .into_iter()
     .collect();
@@ -309,6 +341,10 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_update_filter",
         "kdenlive_import_media",
         "kdenlive_export_chapters",
+        "kdenlive_add_library",
+        "kdenlive_sync_library",
+        "kdenlive_stage_asset",
+        "kdenlive_export_credits",
     ]
     .into_iter()
     .collect();
@@ -373,7 +409,11 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
             .as_bool()
             .unwrap_or_else(|| panic!("tool '{name}' missing openWorldHint"));
 
-        assert!(!open_world, "tool '{name}' must have openWorldHint=false");
+        assert_eq!(
+            open_world,
+            name == "kdenlive_fetch_asset",
+            "tool '{name}' has unexpected openWorldHint={open_world}"
+        );
         assert!(
             !(ro && destr),
             "tool '{name}' cannot be both readOnly and destructive"
@@ -979,7 +1019,7 @@ fn e2e_gui_multi_tractor_project_flow() {
     let v1 = find_track(&inspect2, "playlist2");
     assert!(v1["filters"].as_array().unwrap().contains(&json!("brightness")));
     assert_eq!(v1["filter_details"][0]["in"], json!("15"));
-    assert_eq!(v1["filter_details"][0]["out"], json!("75"));
+    assert_eq!(v1["filter_details"][0]["out"], json!("74"));
 
     let saved_xml = fs::read_to_string(&proj_path).unwrap();
     assert!(!saved_xml.contains("id=\"tractor2\""));
@@ -2245,4 +2285,417 @@ fn e2e_real_melt_and_ffmpeg_v070_ass_chromakey_stabilize_and_cancel() {
         }
     }
     assert!(got_ping && got_export);
+}
+
+// ---------------------------------------------------------------------------
+// EffectCraft Motion Graphics Bridge E2E (runs live when effectcraft-cli is installed)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e2e_effectcraft_motion_graphic_bridge() {
+    let mut client = McpClient::spawn();
+    let env_info = client.call_tool_ok(1, "kdenlive_check_environment", json!({}));
+    assert!(env_info.get("effectcraft_cli").is_some());
+    assert!(env_info.get("ready_for_effectcraft_motion").is_some());
+
+    let assets = client.call_tool_ok(2, "kdenlive_list_assets", json!({}));
+    let motion_count = assets["counts"]["motion_templates"].as_u64().unwrap_or(0);
+    assert!(
+        motion_count >= 3,
+        "expected >=3 curated motion templates in assets/motion/, got {motion_count}: {assets}"
+    );
+
+    if env_info["ready_for_effectcraft_motion"].as_bool() != Some(true) {
+        return;
+    }
+
+    let tmp = TempDir::new("effectcraft_bridge");
+
+    // 1. Inspect lower_third_modern template
+    let insp = client.call_tool_ok(
+        3,
+        "kdenlive_inspect_effectcraft",
+        json!({ "template": "lower_third_modern", "layer": "Title" }),
+    );
+    assert_eq!(insp["status"], json!("inspected"));
+    assert!(insp["info"]["activeComp"].is_object());
+    assert!(insp["layer_props"].is_object());
+
+    // 2. Render inline transparent PNG preview frame with text override
+    let preview_png = tmp.join("lt_preview.png");
+    let prev_resp = client.request(
+        4,
+        "tools/call",
+        json!({
+            "name": "kdenlive_render_effectcraft",
+            "arguments": {
+                "template": "lower_third_modern",
+                "text_overrides": { "Title": "LUCAS E2E", "Subtitle": "Kdenlive + EffectCraft" },
+                "preview_time_s": 1.2,
+                "transparent": true,
+                "output_path": path_str(&preview_png),
+                "return_image": true
+            }
+        }),
+    );
+    assert_eq!(prev_resp["result"]["isError"], json!(false), "preview failed: {prev_resp}");
+    let content_arr = prev_resp["result"]["content"].as_array().unwrap();
+    assert_eq!(content_arr.len(), 2, "expected text + inline PNG image content");
+    assert_eq!(content_arr[1]["type"], json!("image"));
+    assert_eq!(content_arr[1]["mimeType"], json!("image/png"));
+    assert!(preview_png.is_file());
+
+    // 3. Dynamic Link into a real Kdenlive project (ProRes 4444 RGBA alpha over V1)
+    let proj_path = tmp.join("motion_test.kdenlive");
+    client.call_tool_ok(
+        5,
+        "kdenlive_create_project",
+        json!({
+            "project_path": path_str(&proj_path),
+            "width": 1920,
+            "height": 1080,
+            "fps_num": 30,
+            "fps_den": 1,
+            "video_tracks": 2,
+            "audio_tracks": 1,
+            "overwrite": true
+        }),
+    );
+
+    let mg = client.call_tool_ok(
+        6,
+        "kdenlive_add_motion_graphic",
+        json!({
+            "project_path": path_str(&proj_path),
+            "template": "callout_badge",
+            "text_overrides": { "Label": "AO VIVO", "Value": "PRORES 4444 RGBA" },
+            "track": "V2",
+            "base_track": "V1",
+            "position_tc": 0.0,
+            "duration": 0.6,
+            "clamp_to_video": false
+        }),
+    );
+    assert_eq!(mg["status"], json!("motion_graphic_added"));
+    assert_eq!(mg["track"], json!("track_v2"));
+    assert_eq!(mg["compositing"], json!(0));
+    assert_eq!(mg["transparent"], json!(true));
+    let rendered_mov = PathBuf::from(mg["rendered_path"].as_str().unwrap());
+    assert!(rendered_mov.is_file(), "rendered alpha .mov missing");
+
+    let val = client.call_tool_ok(7, "kdenlive_validate_project", json!({ "project_path": path_str(&proj_path) }));
+    assert_eq!(val["valid"], json!(true), "project with motion graphic invalid: {val}");
+
+    // 4. Regression C3 + C4: format="h264" without transparent defaults to opaque, and return_image=true
+    //    must NOT attach video bytes as image/png.
+    let h264_mp4 = tmp.join("opaque_badge.mp4");
+    let h264_resp = client.request(
+        8,
+        "tools/call",
+        json!({
+            "name": "kdenlive_render_effectcraft",
+            "arguments": {
+                "template": "callout_badge",
+                "format": "h264",
+                "start_s": 0.5,
+                "end_s": 0.7,
+                "resolution": "half",
+                "quality": "draft",
+                "output_path": path_str(&h264_mp4),
+                "return_image": true
+            }
+        }),
+    );
+    assert_eq!(h264_resp["result"]["isError"], json!(false), "h264 render failed: {h264_resp}");
+    let h264_content = h264_resp["result"]["content"].as_array().unwrap();
+    assert_eq!(h264_content.len(), 1, "video output must NOT attach inline image block: {h264_resp}");
+    let h264_payload: Value = serde_json::from_str(h264_content[0]["text"].as_str().unwrap()).unwrap();
+    assert!(h264_payload.get("return_image_warning").is_some());
+    assert!(h264_mp4.is_file());
+
+    // 5. QW-3: multi-frame preview_times_s contact sheet inline PNG
+    let sheet_png = tmp.join("ec_contact_sheet.png");
+    let sheet_resp = client.request(
+        9,
+        "tools/call",
+        json!({
+            "name": "kdenlive_render_effectcraft",
+            "arguments": {
+                "template": "lower_third_modern",
+                "preview_times_s": [0.4, 1.2],
+                "transparent": true,
+                "output_path": path_str(&sheet_png),
+                "return_image": true
+            }
+        }),
+    );
+    assert_eq!(sheet_resp["result"]["isError"], json!(false), "preview_times_s failed: {sheet_resp}");
+    let sheet_content = sheet_resp["result"]["content"].as_array().unwrap();
+    assert_eq!(sheet_content.len(), 2, "expected text + inline contact sheet PNG");
+    assert_eq!(sheet_content[1]["mimeType"], json!("image/png"));
+    assert!(sheet_png.is_file());
+
+    // 6. Dynamic Link Lifecycle: list -> update in-place -> cache hit -> clean cache
+    let listed = client.call_tool_ok(
+        10,
+        "kdenlive_list_motion_graphics",
+        json!({ "project_path": path_str(&proj_path), "check_stale": true }),
+    );
+    assert_eq!(listed["count"], json!(1), "expected 1 tracked motion graphic: {listed}");
+    let ec_id = listed["motion_graphics"][0]["motion_id"]
+        .as_str()
+        .expect("motion_id")
+        .to_string();
+
+    let updated = client.call_tool_ok(
+        11,
+        "kdenlive_update_motion_graphic",
+        json!({
+            "project_path": path_str(&proj_path),
+            "motion_id": ec_id,
+            "text_overrides": { "Value": "UPDATED IN-PLACE" },
+            "quality": "draft",
+            "resolution": "half"
+        }),
+    );
+    assert_eq!(updated["status"], json!("motion_graphic_updated"));
+    assert_eq!(updated["tier"], json!("draft"));
+
+    // Clean cache dry_run should succeed and preserve active + snapshot refs
+    let clean_dry = client.call_tool_ok(
+        12,
+        "kdenlive_clean_motion_cache",
+        json!({
+            "project_path": path_str(&proj_path),
+            "dry_run": true,
+            "keep_referenced_by_snapshots": false
+        }),
+    );
+    assert!(clean_dry["orphan_count"].as_u64().unwrap_or(0) >= 1, "expected old render to be orphan: {clean_dry}");
+
+    let clean_real = client.call_tool_ok(
+        13,
+        "kdenlive_clean_motion_cache",
+        json!({
+            "project_path": path_str(&proj_path),
+            "dry_run": false,
+            "keep_referenced_by_snapshots": false
+        }),
+    );
+    assert!(clean_real["removed_count"].as_u64().unwrap_or(0) >= 1, "expected removed_count >= 1: {clean_real}");
+
+    // 7. kdenlive_add_motion_graphic works inside kdenlive_batch_edit (and hits deterministic cache!)
+    let batch = client.call_tool_ok(
+        14,
+        "kdenlive_batch_edit",
+        json!({
+            "project_path": path_str(&proj_path),
+            "operations": [
+                {
+                    "tool": "kdenlive_add_motion_graphic",
+                    "arguments": {
+                        "template": "callout_badge",
+                        "text_overrides": { "Label": "AO VIVO", "Value": "UPDATED IN-PLACE" },
+                        "track": "V2",
+                        "position_tc": 1.0,
+                        "duration": 0.6,
+                        "quality": "draft",
+                        "resolution": "half",
+                        "clamp_to_video": false
+                    }
+                }
+            ]
+        }),
+    );
+    assert_eq!(batch["operations_succeeded"], json!(1));
+    assert_eq!(batch["results"][0]["result"]["cache_hit"], json!(true), "expected deterministic cache hit: {batch}");
+}
+
+#[test]
+fn e2e_local_libraries_staging_credits_and_offline_provider_guard() {
+    let tmp = TempDir::new("libraries_e2e");
+    let cfg_dir = tmp.join("cfg");
+    let lib_dir = tmp.join("studio_pack");
+    let proj_dir = tmp.join("project");
+    fs::create_dir_all(lib_dir.join("luts").join("Cinema")).unwrap();
+    fs::create_dir_all(lib_dir.join("models").join("props")).unwrap();
+    fs::create_dir_all(lib_dir.join("lottie")).unwrap();
+    fs::create_dir_all(lib_dir.join("sfx")).unwrap();
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    fs::write(
+        lib_dir.join("luts/Cinema/studio_warm.cube"),
+        "TITLE \"Studio Warm\"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+    )
+    .unwrap();
+    fs::write(lib_dir.join("models/props/mesh.bin"), b"BIN").unwrap();
+    fs::write(
+        lib_dir.join("models/props/ship.gltf"),
+        r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"mesh.bin"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("lottie/badge.json"),
+        r#"{"v":"5.7","fr":30,"ip":0,"op":30,"layers":[]}"#,
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("sfx/pop.wav"),
+        b"RIFF\x24\x00\x00\x00WAVEfmt ",
+    )
+    .unwrap();
+    fs::write(
+        lib_dir.join("sfx/pop.wav.meta.json"),
+        json!({
+            "provider": "openverse",
+            "asset_id": "ov_123",
+            "title": "Clean Pop SFX",
+            "file_path": "sfx/pop.wav",
+            "license": "CC-BY-4.0",
+            "commercial_ok": true,
+            "attribution_required": true,
+            "author": "SoundArtist",
+            "source_url": "https://freesound.org/s/123",
+            "downloaded_at_epoch_s": 1700000000u64,
+            "sha256": "deadbeef"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let cfg_str = path_str(&cfg_dir);
+    let mut client = McpClient::spawn_with_env(&[("KDENLIVE_MCP_CONFIG_DIR", &cfg_str)]);
+    client.request(1, "initialize", json!({ "protocolVersion": "2025-06-18" }));
+
+    // 1. Add local library
+    let added = client.call_tool_ok(
+        10,
+        "kdenlive_add_library",
+        json!({
+            "id": "studio-pack",
+            "name": "Studio Pack",
+            "path": path_str(&lib_dir),
+            "tags": ["cinema"]
+        }),
+    );
+    assert_eq!(added["status"], json!("library_added"));
+    assert_eq!(added["asset_count"], json!(4), "expected 4 assets: {added}");
+
+    // 2. List libraries & search across categories
+    let listed = client.call_tool_ok(11, "kdenlive_list_libraries", json!({}));
+    assert!(listed["libraries"].as_array().unwrap().iter().any(|l| l["id"] == "studio-pack"));
+    assert_eq!(listed["external_providers"]["enabled"], json!(false));
+
+    let found_lut = client.call_tool_ok(
+        12,
+        "kdenlive_search_library",
+        json!({ "query": "studio_warm", "category": "lut", "library": "studio-pack" }),
+    );
+    assert_eq!(found_lut["total_matches"], json!(1));
+
+    // 3. Use nested LUT from custom library directly in a Kdenlive project + verify cross_transition ordering
+    let proj_path = proj_dir.join("lib_demo.kdenlive");
+    let dummy_vid = tmp.write_file("clip.mp4", b"");
+    client.call_tool_ok(
+        13,
+        "kdenlive_create_project",
+        json!({
+            "project_path": path_str(&proj_path),
+            "width": 1920,
+            "height": 1080,
+            "fps_num": 30,
+            "fps_den": 1,
+            "video_tracks": 4,
+            "audio_tracks": 2,
+            "overwrite": true
+        }),
+    );
+    client.call_tool_ok(
+        14,
+        "kdenlive_import_media",
+        json!({ "project_path": path_str(&proj_path), "media_path": path_str(&dummy_vid), "duration_seconds": 5.0 }),
+    );
+    client.call_tool_ok(
+        15,
+        "kdenlive_add_clip",
+        json!({ "project_path": path_str(&proj_path), "track": "V1", "producer_id": "producer1" }),
+    );
+    let lut_res = client.call_tool_ok(
+        16,
+        "kdenlive_apply_lut",
+        json!({
+            "project_path": path_str(&proj_path),
+            "track": "V1",
+            "entry_index": 0,
+            "lut": "studio-pack:studio_warm"
+        }),
+    );
+    assert_eq!(lut_res["status"], json!("lut_applied"));
+
+    // Cross transition V1 -> V2 must keep b_track=1 transitions BEFORE b_track=2..3
+    client.call_tool_ok(
+        17,
+        "kdenlive_add_cross_transition",
+        json!({
+            "project_path": path_str(&proj_path),
+            "from_track": "V1",
+            "to_track": "V2",
+            "media_path": path_str(&dummy_vid),
+            "overlap_s": 0.5,
+            "include_audio": false
+        }),
+    );
+    let xml = fs::read_to_string(&proj_path).unwrap();
+    let idx_post = xml.find("auto_blend_1_post_").expect("auto_blend_1_post present");
+    let idx_v3 = xml.find("auto_blend_2").expect("auto_blend_2 present");
+    assert!(
+        idx_post < idx_v3,
+        "b_track=1 transitions must precede b_track=2 in tractor XML"
+    );
+
+    // 4. Stage .gltf model (+ companion mesh.bin) for EffectCraft sandbox
+    let staged = client.call_tool_ok(
+        18,
+        "kdenlive_stage_asset",
+        json!({
+            "asset": "studio-pack:ship",
+            "category": "model",
+            "project_path": path_str(&proj_path)
+        }),
+    );
+    assert_eq!(staged["status"], json!("asset_staged"));
+    assert_eq!(staged["companions_count"], json!(1));
+    assert!(Path::new(staged["staged_path"].as_str().unwrap()).is_file());
+
+    // 5. Export credits from sidecar metadata
+    let credits = client.call_tool_ok(
+        19,
+        "kdenlive_export_credits",
+        json!({
+            "source_dir": path_str(&lib_dir),
+            "output_dir": path_str(&proj_dir),
+            "include_downloads": false,
+            "write_files": true
+        }),
+    );
+    assert_eq!(credits["total_assets"], json!(1));
+    assert_eq!(credits["required_attributions"], json!(1));
+    assert!(proj_dir.join("CREDITS.md").is_file());
+    assert!(proj_dir.join("credits.json").is_file());
+
+    // 6. External fetch MUST be blocked by default (offline-first opt-in guard)
+    let (fetch_val, is_err) = client.call_tool(
+        20,
+        "kdenlive_fetch_asset",
+        json!({ "provider": "polyhaven", "action": "search", "query": "chair" }),
+    );
+    assert!(is_err, "kdenlive_fetch_asset must fail when providers.enabled=false: {fetch_val}");
+
+    // 7. Sync + remove library (without deleting files on disk)
+    let synced = client.call_tool_ok(21, "kdenlive_sync_library", json!({ "library": "studio-pack" }));
+    assert_eq!(synced["synced_count"], json!(1));
+
+    let removed = client.call_tool_ok(22, "kdenlive_remove_library", json!({ "id": "studio-pack" }));
+    assert_eq!(removed["status"], json!("library_removed"));
+    assert!(lib_dir.join("luts/Cinema/studio_warm.cube").is_file());
 }
