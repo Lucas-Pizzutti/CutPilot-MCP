@@ -79,7 +79,7 @@ struct Timeline {
 }
 fn rate(f: f64) -> (u32, u32) {
     let n = (f * 1001.).round() as u32;
-    if n % 1000 == 0 {
+    if n.is_multiple_of(1000) {
         (n, 1001)
     } else {
         let num = (f * 1000.).round() as u32;

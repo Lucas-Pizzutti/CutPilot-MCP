@@ -30,15 +30,31 @@ impl Client {
         fs::create_dir(&dir).unwrap();
         let mut server = Command::new(env!("CARGO_BIN_EXE_kdenlive-mcp"));
         if mock {
-            let exe = dir.join("whisper-cli.cmd");
-            fs::write(
-                &exe,
-                r#"@echo off
+            #[cfg(windows)]
+            let exe = {
+                let exe = dir.join("whisper-cli.cmd");
+                fs::write(
+                    &exe,
+                    r#"@echo off
 if not "%~7"=="-of" exit /b 2
 copy /y "%~dp0tokens.json" "%~8.json" >nul
 "#,
-            )
-            .unwrap();
+                )
+                .unwrap();
+                exe
+            };
+            #[cfg(not(windows))]
+            let exe = {
+                use std::os::unix::fs::PermissionsExt;
+                let exe = dir.join("whisper-cli");
+                fs::write(
+                    &exe,
+                    "#!/bin/sh\nif [ \"$7\" != \"-of\" ]; then exit 2; fi\ncp \"$(dirname \"$0\")/tokens.json\" \"$8.json\"\n",
+                )
+                .unwrap();
+                fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+                exe
+            };
             fs::write(dir.join("tokens.json"),json!({"transcription":[{"text":" Hum, teste","offsets":{"from":100,"to":900},"tokens":[{"text":" Hum","offsets":{"from":100,"to":300}},{"text":",","offsets":{"from":300,"to":310}},{"text":" teste","offsets":{"from":410,"to":900}}]}]}).to_string()).unwrap();
             server.env("KDENLIVE_WHISPER_CLI", exe);
         }
@@ -88,6 +104,22 @@ copy /y "%~dp0tokens.json" "%~8.json" >nul
         assert_eq!(r["isError"], false, "{name}: {r}");
         serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
     }
+    fn require_media_runtime(&mut self) -> bool {
+        if find_ffmpeg().is_none() {
+            eprintln!("SKIP: ffmpeg not installed on this machine");
+            return false;
+        }
+        let env_info = self.call("check_environment", json!({}));
+        let ready_render = env_info["ready_for_render"].as_bool().unwrap_or(false);
+        let ready_ffmpeg = env_info["ready_for_ffmpeg_ops"].as_bool().unwrap_or(false);
+        if !ready_render || !ready_ffmpeg {
+            eprintln!(
+                "SKIP: melt/ffmpeg runtime unavailable (ready_for_render={ready_render}, ready_for_ffmpeg_ops={ready_ffmpeg})"
+            );
+            return false;
+        }
+        true
+    }
     fn project(&mut self) {
         self.call("create_project",json!({"width":320,"height":180,"fps_num":30,"fps_den":1,"video_tracks":2,"audio_tracks":1}));
     }
@@ -131,7 +163,7 @@ impl OutputOk for Command {
         r.stdout
     }
 }
-fn ffmpeg() -> Command {
+fn find_ffmpeg() -> Option<PathBuf> {
     let mut paths =
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
     for key in ["LOCALAPPDATA", "ProgramFiles", "USERPROFILE"] {
@@ -140,11 +172,19 @@ fn ffmpeg() -> Command {
             paths.push(PathBuf::from(root).join("kdenlive/bin"));
         }
     }
-    let exe = paths
+    #[cfg(target_os = "macos")]
+    {
+        paths.push(PathBuf::from("/Applications/kdenlive.app/Contents/MacOS"));
+        paths.push(PathBuf::from("/opt/homebrew/bin"));
+        paths.push(PathBuf::from("/usr/local/bin"));
+    }
+    paths
         .iter()
         .map(|p| p.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX)))
         .find(|p| p.is_file())
-        .expect("FFmpeg necessário");
+}
+fn ffmpeg() -> Command {
+    let exe = find_ffmpeg().expect("FFmpeg necessário");
     let mut cmd = Command::new(exe);
     cmd.args(["-nostdin", "-v", "error"]);
     cmd
@@ -189,6 +229,9 @@ fn schemas() {
 #[test]
 fn sync_and_apply() {
     let mut c = Client::new();
+    if !c.require_media_runtime() {
+        return;
+    }
     c.project();
     let src = c.dir.join("source.wav");
     let late = c.dir.join("late.wav");
@@ -229,6 +272,9 @@ fn sync_and_apply() {
 #[test]
 fn nested_render() {
     let mut c = Client::new();
+    if !c.require_media_runtime() {
+        return;
+    }
     c.media();
     let seq = c.call(
         "manage_sequences",
@@ -254,8 +300,10 @@ fn nested_render() {
         .output_ok();
     assert!(
         samples
-            .chunks_exact(2)
-            .any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 500),
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|&s| i16::from_le_bytes(s).unsigned_abs() > 500),
         "Áudio aninhado ausente"
     );
     let frame = c.dir.join("frame.png");
@@ -289,6 +337,9 @@ fn nested_render() {
 #[test]
 fn render_queue() {
     let mut c = Client::new();
+    if !c.require_media_runtime() {
+        return;
+    }
     c.media();
     let project = c.dir.join("test.kdenlive");
     let before = fs::read(&project).unwrap();
@@ -325,12 +376,16 @@ fn render_queue() {
                 .output_ok();
             assert!(
                 pixels
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .all(|rgb| rgb[0] > 200 && rgb[1] < 40),
                 "{}: {:?}",
                 item["kind"],
                 pixels
-                    .chunks_exact(24)
+                    .as_chunks::<24>()
+                    .0
+                    .iter()
                     .map(|row| row[0])
                     .collect::<Vec<_>>()
             );
@@ -344,10 +399,12 @@ fn render_queue() {
     assert_eq!(partial["succeeded"], 1);
     assert_eq!(before, fs::read(project).unwrap());
 }
-#[cfg(windows)]
 #[test]
 fn whisper_cpp_fixture() {
     let mut c = Client::spawn(true);
+    if !c.require_media_runtime() {
+        return;
+    }
     c.media();
     let srt = c.dir.join("captions.srt");
     let words = c.dir.join("words.json");

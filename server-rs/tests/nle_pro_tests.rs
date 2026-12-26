@@ -589,6 +589,10 @@ fn nle_pro_batch_edit_and_media_scopes_and_guardrails() {
         eprintln!("SKIP: ffmpeg not installed on this machine");
         return;
     };
+    if find_local_binary("ffprobe").is_none() {
+        eprintln!("SKIP: ffprobe not installed on this machine");
+        return;
+    }
 
     let tmp = TempDir::new("batch");
     let media_path = tmp.join("clip.mp4");

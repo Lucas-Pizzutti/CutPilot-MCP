@@ -236,8 +236,10 @@ fn pcm(path: &str, window: f64) -> AppResult<Vec<f32>> {
         "ffmpeg PCM",
     )?;
     Ok(data
-        .chunks_exact(4)
-        .map(|x| f32::from_le_bytes(x.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&x| f32::from_le_bytes(x))
         .collect())
 }
 fn envelope(samples: &[f32], size: usize) -> Vec<f64> {
