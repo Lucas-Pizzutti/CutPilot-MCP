@@ -78,7 +78,7 @@ pub(super) fn markdown() -> String {
 fn reference_includes_each_mcp_entry_once() {
     let doc = markdown();
     for (count, list) in [
-        (110usize, list_annotated_tools()),
+        (112usize, list_annotated_tools()),
         (7usize, mcp_resources_list()),
         (10usize, mcp_prompts_list()),
     ] {

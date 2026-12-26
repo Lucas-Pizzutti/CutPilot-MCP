@@ -15,7 +15,7 @@ use std::{
 };
 
 pub type ProjectOpFn = fn(&mut MltProject, &Value) -> AppResult<Value>;
-const NAMES: [&str; 7] = [
+const NAMES: [&str; 9] = [
     "kdenlive_check_craft_suite",
     "kdenlive_create_thumbnail",
     "kdenlive_soundcraft_roundtrip",
@@ -23,6 +23,8 @@ const NAMES: [&str; 7] = [
     "kdenlive_add_2d_animation",
     "kdenlive_develop_photo_sequence",
     "kdenlive_import_deck_as_video",
+    "kdenlive_apply_film_emulation",
+    "kdenlive_import_design_overlay",
 ];
 pub fn project_op(name: &str) -> Option<ProjectOpFn> {
     match NAMES.iter().position(|s| *s == name)? {
@@ -41,6 +43,8 @@ pub fn dispatch(name: &str, args: &Value) -> Option<AppResult<Value>> {
         2 => audio(args),
         3 => vector(args),
         5 => photos(args),
+        7 => render_to_project(film, args),
+        8 => render_to_project(overlay, args),
         _ => return None,
     })
 }
@@ -73,7 +77,9 @@ schema(NAMES[2],"Masteriza mídia ou faixas A1/A2 em WAV 48 kHz com SoundCraft e
 schema(NAMES[3],"Rasteriza vetor para sobreposição RGBA ou máscara luma, ou exporta SVG.","vector_path output_path","project_path width:integer height:integer output_mode:rgba_png|luma_pgm|svg add_to_track position_tc:tc duration_s:number return_image:boolean install_mode:auto|installed|portable"),
 schema(NAMES[4],"Renderiza animação AniCraft com transparência e cache, por padrão em V2.","project_path anicraft_path","track position_tc:tc scale:number fps:number format:prores|webp|apng|png_seq from_frame:integer to_frame:integer install_mode:auto|installed|portable"),
 schema(NAMES[5],"Revela fotos ordenadas com LightCraft. Use fps para timelapse ou slide_duration_s para apresentação.","output_dir","input_dir photo_paths:strings preset_path settings:object format:png|jpg fps:number slide_duration_s:number transition_s:number project_path track install_mode:auto|installed|portable"),
-schema(NAMES[6],"Exporta slides do DeckCraft e monta capítulos com dissoluções na timeline.","project_path deck_path","slide_duration_s:number transition_s:number track add_markers:boolean install_mode:auto|installed|portable")
+schema(NAMES[6],"Exporta slides do DeckCraft e monta capítulos com dissoluções na timeline.","project_path deck_path","slide_duration_s:number transition_s:number track add_markers:boolean install_mode:auto|installed|portable"),
+schema(NAMES[7],"Exporta filmcraft_path (.fcproj) ou usa media_path como fallback. Aplica halation e grain (0..1) com FFmpeg e reimporta.","project_path","filmcraft_path media_path grain:number halation:number track position_tc:tc dry_run:boolean install_mode:auto|installed|portable"),
+schema(NAMES[8],"Exporta página DesignCraft ou artboard FigCraft como PNG RGBA em V2+.","project_path design_path","app:auto|designcraft|figcraft artboard page:integer track position_tc:tc duration_s:number dry_run:boolean install_mode:auto|installed|portable")
 ]
 }
 
@@ -1133,4 +1139,178 @@ mod tests {
             (Some(PathBuf::from("C:/CustomEnv/soundcraft-cli.exe")), Some("env"))
         );
     }
+}
+
+// O despacho padrão de ProjectOp salva mesmo em simulação.
+fn render_to_project(op: ProjectOpFn, args: &Value) -> AppResult<Value> {
+    if !matches!(opt_str(args, "install_mode"), None | Some("auto" | "installed" | "portable")) {
+        return Err(bad("install_mode"));
+    }
+    let mut project = MltProject::load(req_str(args, "project_path")?)?;
+    let result = op(&mut project, args)?;
+    if !opt_bool(args, "dry_run", false) {
+        project.save()?;
+    }
+    Ok(result)
+}
+
+fn film(p: &mut MltProject, a: &Value) -> AppResult<Value> {
+    let mode = parse_install_mode(a);
+    let project = opt_str(a, "filmcraft_path")
+        .map(|_| input(a, "filmcraft_path"))
+        .transpose()?;
+    let media = opt_str(a, "media_path")
+        .map(|_| input(a, "media_path"))
+        .transpose()?;
+    if project.is_none() && media.is_none() {
+        return Err(bad("Informe filmcraft_path ou media_path"));
+    }
+    let grain = opt_f64(a, "grain", 0.2);
+    let halo = opt_f64(a, "halation", 0.15);
+    if !(0.0..=1.).contains(&grain) || !(0.0..=1.).contains(&halo) {
+        return Err(bad("grain e halation devem estar em 0..1"));
+    }
+    let t = opt_str(a, "track").unwrap_or("V2");
+    let cli = locate_variants("FilmCraft", true).select(mode).0;
+    let available = project.is_some() && cli.is_some();
+    if opt_bool(a, "dry_run", false) {
+        return Ok(
+            json!({"dry_run":true,"cli":cli,"use_filmcraft":available,"fallback_available":media.is_some(),"track":t,"grain":grain,"halation":halo}),
+        );
+    }
+    let dir = cache_dir(p, "film");
+    let tmp = Scratch::new(&dir)?;
+    let exported = tmp.0.join("export.mp4");
+    let mut fallback = None;
+    let source = if let Some(path) = project {
+        let export = cli_with_mode("FilmCraft", mode).and_then(|mut c| {
+            run(c
+                .arg("--project")
+                .arg(path)
+                .arg("export")
+                .arg(&exported)
+                .args(["--range", "entire"]))
+        });
+        match export {
+            Ok(_) if exported.is_file() => exported,
+            result => {
+                let err = result
+                    .err()
+                    .unwrap_or_else(|| bad("FilmCraft não gerou vídeo"));
+                if media.is_none() {
+                    return Err(err);
+                }
+                fallback = Some(err.to_string());
+                media.unwrap()
+            }
+        }
+    } else {
+        media.unwrap()
+    };
+    // Isola os realces, difunde o vermelho e mescla antes do grão temporal.
+    let graph=format!("[0:v]split[base][high];[high]lutrgb=r='max(val-175,0)':g='max(val-200,0)*0.4':b=0,gblur=sigma=7[glow];[base][glow]blend=all_mode=screen:all_opacity={halo},eq=contrast=1.04:saturation=0.93,noise=alls={}:allf=t+u[v]",(grain*40.).round());
+    let rendered = tmp.0.join("film.mov");
+    run(ffmpeg()?
+        .arg("-i")
+        .arg(source)
+        .args([
+            "-filter_complex",
+            &graph,
+            "-map",
+            "[v]",
+            "-map",
+            "0:a?",
+            "-c:v",
+            "prores_ks",
+            "-profile:v",
+            "3",
+            "-pix_fmt",
+            "yuv422p10le",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&rendered))?;
+    let duration = crate::media::probe_media(&norm_path(&rendered))?["duration_seconds"]
+        .as_f64()
+        .filter(|v| *v > 0.)
+        .ok_or_else(|| bad("Duração inválida"))?;
+    let out = dir.join(format!("{}.mov", uuid::Uuid::new_v4()));
+    fs::rename(rendered, &out)?;
+    let pos = a
+        .get("position_tc")
+        .map(|v| parse_time_value(Some(v), p.fps()));
+    let mut report = place(p, &out, t, Some(duration), pos, false)?;
+    report["filmcraft_export"] = json!(available && fallback.is_none());
+    report["fallback_reason"] = json!(fallback);
+    Ok(report)
+}
+fn overlay(p: &mut MltProject, a: &Value) -> AppResult<Value> {
+    let path = input(a, "design_path")?;
+    let t = opt_str(a, "track").unwrap_or("V2");
+    if !t
+        .strip_prefix('V')
+        .and_then(|v| v.parse::<usize>().ok())
+        .is_some_and(|n| n >= 2)
+    {
+        return Err(bad("Overlay exige V2 ou superior"));
+    }
+    let d = positive(a, "duration_s", 5.)?;
+    let mode = parse_install_mode(a);
+    let ext = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let app = match opt_str(a, "app").unwrap_or("auto") {
+        "auto" if matches!(ext.as_str(), "designcraft" | "idml") => "DesignCraft",
+        "auto" | "figcraft" => "FigCraft",
+        "designcraft" => "DesignCraft",
+        _ => return Err(bad("app")),
+    };
+    let page = opt_usize(a, "page", 0);
+    let node = opt_str(a, "artboard");
+    if opt_bool(a, "dry_run", false) {
+        return Ok(
+            json!({"dry_run":true,"app":app,"cli":locate_variants(app,true).select(mode).0,"artboard":node,"page":page,"track":t,"duration_s":d}),
+        );
+    }
+    let mut cmd = cli_with_mode(app, mode)?;
+    let dir = cache_dir(p, "design");
+    let tmp = Scratch::new(&dir)?;
+    let png = tmp.0.join("page.png");
+    if app == "DesignCraft" {
+        cmd.args(["run", "--in"])
+            .arg(path)
+            .arg("--page")
+            .arg(page.to_string())
+            .arg("--export")
+            .arg(&png);
+    } else {
+        cmd.arg("export")
+            .arg(std::path::absolute(path)?)
+            .arg("-o")
+            .arg(&png);
+        if let Some(name) = node {
+            cmd.arg(format!("--node={name}"));
+        }
+    }
+    run(&mut cmd)?;
+    let rgba = tmp.0.join("rgba.png");
+    run(ffmpeg()?
+        .arg("-i")
+        .arg(png)
+        .args(["-frames:v", "1", "-pix_fmt", "rgba"])
+        .arg(&rgba))?;
+    let bytes = fs::read(&rgba)?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(25) != Some(&6) {
+        return Err(bad("PNG RGBA inválido"));
+    }
+    let out = dir.join(format!("{}.png", uuid::Uuid::new_v4()));
+    fs::rename(rgba, &out)?;
+    let pos = a
+        .get("position_tc")
+        .map(|v| parse_time_value(Some(v), p.fps()));
+    let mut result = place(p, &out, t, Some(d), pos, false)?;
+    result["app"] = json!(app);
+    Ok(result)
 }

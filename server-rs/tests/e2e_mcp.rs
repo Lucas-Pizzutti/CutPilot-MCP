@@ -278,12 +278,12 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         json!("2025-06-18")
     );
 
-    // 1d. tools/list: exactly 110 unique tools, inputSchema.type == "object", zero empty `{}` schemas, coherent annotations
+    // 1d. tools/list: exactly 112 unique tools, inputSchema.type == "object", zero empty `{}` schemas, coherent annotations
     let tools_resp = client.request(7, "tools/list", json!({}));
     let tools = tools_resp["result"]["tools"]
         .as_array()
         .expect("result.tools array");
-    assert_eq!(tools.len(), 110, "expected exactly 110 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 112, "expected exactly 112 MCP tools, got {}", tools.len());
 
     let expected_read_only: HashSet<&str> = [
         "kdenlive_check_environment",
@@ -339,6 +339,8 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_add_2d_animation",
         "kdenlive_develop_photo_sequence",
         "kdenlive_import_deck_as_video",
+        "kdenlive_apply_film_emulation",
+        "kdenlive_import_design_overlay",
         "kdenlive_vfx_roto_isolate",
         "kdenlive_vfx_remove_object",
         "kdenlive_vfx_track_and_pin",
