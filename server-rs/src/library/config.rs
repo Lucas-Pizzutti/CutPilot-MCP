@@ -76,6 +76,9 @@ pub fn default_provider_sources() -> BTreeMap<String, ProviderSourceConfig> {
         "fontsource",
         "openverse",
         "noto_lottie",
+        "pexels",
+        "pixabay",
+        "freesound",
     ] {
         m.insert(
             id.to_string(),

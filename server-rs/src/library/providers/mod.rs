@@ -1,3 +1,8 @@
+mod byok;
+mod authenticated;
+pub mod pexels;
+pub mod pixabay;
+pub mod freesound;
 pub mod ambientcg;
 pub mod fontsource;
 pub mod knewstuff;
@@ -105,6 +110,9 @@ pub fn providers_status_json(cfg: &LibraryConfig) -> Value {
         ("polyhaven", "Modelos 3D (.gltf), HDRIs e Texturas PBR (CC0)", "zero-auth"),
         ("ambientcg", "Modelos 3D, HDRIs e Materiais PBR (CC0)", "zero-auth"),
         ("fontsource", "Fontes Open-Source (.ttf/.woff2)", "zero-auth"),
+        ("pexels", "Fotos e vídeos", "PEXELS_API_KEY"),
+        ("pixabay", "Vídeos e catálogo de áudio", "PIXABAY_API_KEY"),
+        ("freesound", "Prévias de efeitos sonoros", "FREESOUND_API_KEY"),
         ("openverse", "Áudio/SFX/Música e Imagens Creative Commons", "zero-auth"),
         ("noto_lottie", "Animações Lottie JSON (Google Noto Emoji)", "zero-auth"),
     ];
@@ -244,6 +252,9 @@ pub fn validate_downloaded_bytes(ext: &str, bytes: &[u8]) -> AppResult<()> {
         return Err(AppError::invalid_arg("Arquivo baixado está vazio (0 bytes)."));
     }
     match ext.to_ascii_lowercase().as_str() {
+        "mp4" if !byok::valid_mp4(bytes) => {
+            return Err(AppError::invalid_arg("Magic bytes inválidos para MP4."));
+        }
         "glb" => {
             if bytes.len() < 4 || &bytes[0..4] != b"glTF" {
                 return Err(AppError::invalid_arg("Magic bytes inválidos para .glb (esperado 'glTF')."));
@@ -648,7 +659,7 @@ pub fn tool_fetch_asset(args: &Value) -> AppResult<Value> {
         .map(|s| s.trim().to_ascii_lowercase())
         .ok_or_else(|| {
             AppError::invalid_arg(
-                "Informe 'provider' (kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie).",
+                "Informe 'provider' (kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie, pexels, pixabay, freesound).",
             )
         })?;
     let action = args
@@ -677,11 +688,12 @@ pub fn tool_fetch_asset(args: &Value) -> AppResult<Value> {
                 "polyhaven" => polyhaven::search(query, category, limit)?,
                 "ambientcg" => ambientcg::search(query, category, limit)?,
                 "fontsource" => fontsource::search(query, limit)?,
+                "pexels" | "pixabay" | "freesound" => authenticated::search(&provider, category, query, None, limit)?,
                 "openverse" => openverse::search(query, category, allow_nc, limit)?,
                 "noto_lottie" => noto_lottie::search(query, limit)?,
                 _ => {
                     return Err(AppError::invalid_arg(format!(
-                        "Provedor desconhecido '{provider}'. Suportados na Onda 1: kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie."
+                        "Provedor desconhecido '{provider}'. Suportados: kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie, pexels, pixabay, freesound."
                     )));
                 }
             };
@@ -733,6 +745,7 @@ pub fn tool_fetch_asset(args: &Value) -> AppResult<Value> {
                 "polyhaven" => polyhaven::download(asset_id, variant, &base_dir)?,
                 "ambientcg" => ambientcg::download(asset_id, variant, &base_dir)?,
                 "fontsource" => fontsource::download(asset_id, variant, &base_dir)?,
+                "pexels" | "pixabay" | "freesound" => authenticated::download(&provider, asset_id, category, &base_dir, allow_nc)?,
                 "openverse" => openverse::download(asset_id, category, &base_dir)?,
                 "noto_lottie" => noto_lottie::download(asset_id, &base_dir)?,
                 _ => {

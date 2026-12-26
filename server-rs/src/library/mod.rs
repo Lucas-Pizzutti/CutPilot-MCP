@@ -1040,13 +1040,13 @@ pub fn library_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "kdenlive_fetch_asset",
-            "description": "Busca ou baixa assets de provedores externos OFICIAIS e OPCIONAIS (desligados por padrão; requer opt-in em ~/.kdenlive-mcp/libraries.json). Onda 1 zero-auth: kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie. Salva cache local + sidecar .meta.json de licença/créditos.",
+            "description": "Busca ou baixa assets de provedores externos OFICIAIS e OPCIONAIS (desligados por padrão; requer opt-in em ~/.kdenlive-mcp/libraries.json). Onda 1 zero-auth: kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie. BYOK: pexels (photo/video), pixabay (video ou sfx com PIXABAY_AUDIO_CATALOG), freesound (prévias SFX). Repita category no download. Salva cache local + sidecar .meta.json de licença/créditos.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "provider": {
                         "type": "string",
-                        "enum": ["kde_store", "polyhaven", "ambientcg", "fontsource", "openverse", "noto_lottie"]
+                        "enum": ["kde_store", "polyhaven", "ambientcg", "fontsource", "openverse", "noto_lottie", "pexels", "pixabay", "freesound"]
                     },
                     "action": { "type": "string", "enum": ["search", "download"], "default": "search" },
                     "query": { "type": "string", "description": "Termo de busca (quando action='search')." },
