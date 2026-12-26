@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Explore the tools, motion graphics and presets in Kdenlive-MCP. Connect an MCP client to your local editing workflow.">
+<title>Kdenlive-MCP | Editing toolkit</title>
+<link rel="stylesheet" href="./styles.css">
+<script defer src="./app.js"></script>
+</head>
+<body>
+<header><nav class="wrap">
+<a class="brand" href="#home"><svg viewBox="0 0 34 32" width="32" fill="currentColor" aria-hidden="true"><path d="M1 3h18v5H1zm0 10h10v5H1zm0 10h18v5H1zM14 16 33 3v26Z"/></svg>Kdenlive-MCP</a>
+<a href="#catalog">Catalog</a><a href="./inspector/">Inspector</a><a href="./doc.html?page=clients">Setup guide</a>
+<a class="git" href="https://github.com/Lucas-Pizzutti/Kdenlive-MCP">GitHub ↗</a>
+</nav></header>
+<main class="wrap" id="home">
+<section class="hero">
+<div>
+<div class="eyebrow"><i></i> Kdenlive-MCP <span>v0.12.0</span></div>
+<h1>Edit video with<br><em>plain language.</em></h1>
+<p>Connect your AI assistant to Kdenlive. Cut clips, mix audio and add motion graphics to an editable project on your machine.</p>
+<div class="actions"><a class="button" href="#connect">Get MCP config <b>↓</b></a><a class="button secondary" href="./inspector/">Open inspector ↗</a></div>
+</div>
+<!-- Replace this figure with <video controls preload="metadata" src="..."></video> when the release demo is available. -->
+<figure aria-label="Illustrated timeline preview">
+<div class="screen"><canvas width="1000" height="480" aria-label="Sunset over a mountain lake"></canvas>
+<div class="hud">PROGRAM &nbsp; / &nbsp; 01</div>
+<div class="lower">ALPINE LIGHT<small>THE LAST HOUR OF DAYLIGHT</small></div></div>
+<figcaption><button type="button" id="play" aria-label="Play illustrative preview">▶</button><output id="time">00:00:02:00</output><span>Timeline preview</span></figcaption>
+<div class="timeline"><div class="ruler"></div><div class="track"><span>V2</span><b>Title</b></div><div class="track"><span>V1</span><b>Ridge</b><b>Lake</b><b>Dusk</b></div><div class="track"><span>A1</span><b></b></div><div class="head"></div></div>
+</figure>
+</section>
+<section id="catalog">
+<div class="row"><h2>Explore the catalog</h2><a href="./doc.html?page=tools">Full tool reference ↗</a></div>
+<div class="controls">
+<div id="tabs" role="group" aria-label="Catalog category"></div>
+<label class="search"><svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="search" aria-label="Search catalog" placeholder="Search catalog…"></label>
+</div>
+<div id="summary" role="status">Loading catalog…</div>
+<div id="grid"></div>
+<button type="button" id="more" class="button secondary" hidden>Show more</button>
+<noscript>Enable JavaScript to search and generate configs, or use the reference and setup guide.</noscript>
+</section>
+<section id="connect">
+<div><div class="eyebrow">Local stdio server</div><h2>Connect your client</h2>
+<p>Install the <a href="https://github.com/Lucas-Pizzutti/Kdenlive-MCP/releases">server binary</a> on your PATH or enter its full path below. Merge the snippet into your client settings and restart the client.</p><a href="./doc.html?page=clients">Read setup instructions ↗</a></div>
+<div class="panel">
+<label>Client<select id="client"><option>Codex CLI</option><option>Claude Desktop</option><option>Claude Code</option><option>Cursor</option><option>VS Code</option><option>Antigravity</option></select></label>
+<label>Executable<input id="path" value="kdenlive-mcp" spellcheck="false"></label>
+<pre id="config" tabindex="0"></pre>
+<button id="copy" class="button">Copy config</button><span id="feedback" role="status"></span>
+</div></section>
+</main>
+<dialog aria-labelledby="title"><button id="close" aria-label="Close details">×</button><div class="eyebrow" id="kind"></div><h2 id="title"></h2><p id="detail" lang="pt-BR"></p><pre id="metadata"></pre><button class="button" id="copyId">Copy ID</button><span id="notice" role="status"></span></dialog>
+<footer class="wrap"><span>Kdenlive-MCP · v0.12.0</span><a href="#home">Back to top ↑</a></footer>
+</body>
+</html>

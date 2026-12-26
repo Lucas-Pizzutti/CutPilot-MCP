@@ -1379,7 +1379,7 @@ pub fn add_stinger_transition_in_project(
     let has_explicit_source = opt_str(args, "ecproj_path").is_some()
         || opt_str(args, "script").is_some()
         || opt_bool(args, "use_demo", false);
-    let template_opt = opt_str(args, "template").or_else(|| {
+    let template_opt = opt_str(args, "template").or({
         if has_explicit_source {
             None
         } else {

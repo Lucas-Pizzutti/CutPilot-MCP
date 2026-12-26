@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[allow(dead_code)]
 pub const USER_AGENT: &str =
-    "Kdenlive-MCP/0.10.0 (https://github.com/LucasMoura-ai/Kdenlive-MCP; video-editing-mcp)";
+    "Kdenlive-MCP/0.12.0 (https://github.com/LucasMoura-ai/Kdenlive-MCP; video-editing-mcp)";
 pub const SEARCH_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 
 pub const MAX_SMALL_ASSET_BYTES: u64 = 15 * 1024 * 1024; // LUT, Lottie, Font, Title
@@ -334,10 +334,8 @@ pub fn validate_downloaded_bytes(ext: &str, bytes: &[u8]) -> AppResult<()> {
                 return Err(AppError::invalid_arg("Magic bytes inválidos para HDR Radiance."));
             }
         }
-        "zip" => {
-            if bytes.len() < 4 || &bytes[0..2] != b"PK" {
-                return Err(AppError::invalid_arg("Magic bytes inválidos para ZIP."));
-            }
+        "zip" if bytes.len() < 4 || &bytes[0..2] != b"PK" => {
+            return Err(AppError::invalid_arg("Magic bytes inválidos para ZIP."));
         }
         _ => {}
     }
@@ -369,7 +367,7 @@ pub fn compute_sha256_hex(data: &[u8]) -> String {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -880,10 +878,10 @@ pub fn tool_export_credits(args: &Value) -> AppResult<Value> {
         scan_dirs.push(PathBuf::from(src_dir));
     }
     let dl_dir = resolved_download_dir(&cfg);
-    if scan_dirs.is_empty() || args.get("include_downloads").and_then(Value::as_bool).unwrap_or(true) {
-        if dl_dir.is_dir() {
-            scan_dirs.push(dl_dir.clone());
-        }
+    if (scan_dirs.is_empty() || args.get("include_downloads").and_then(Value::as_bool).unwrap_or(true))
+        && dl_dir.is_dir()
+    {
+        scan_dirs.push(dl_dir.clone());
     }
 
     let mut records: Vec<AssetCreditRecord> = Vec::new();

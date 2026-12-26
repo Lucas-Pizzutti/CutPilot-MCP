@@ -238,34 +238,51 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
 
 fn candidate_effectcraft_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
+    let prefer_portable = env::var("KDENLIVE_CRAFTSUITE_MODE")
+        .ok()
+        .or_else(|| env::var("KDENLIVE_CRAFTSUITE_PREFER").ok())
+        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "portable" | "zip"))
+        .unwrap_or(false);
     if cfg!(windows) {
+        let mut installed_roots = Vec::new();
+        let mut portable_roots = Vec::new();
+        if let Ok(custom_port) = env::var("KDENLIVE_CRAFTSUITE_PORTABLE_DIR") {
+            let cp = PathBuf::from(custom_port);
+            portable_roots.push(cp.join("EffectCraft"));
+            portable_roots.push(cp);
+        }
         if let Ok(local) = env::var("LOCALAPPDATA") {
             let l = PathBuf::from(&local);
-            let roots = [
-                l.join("EffectCraft"),
-                l.join("Programs").join("ArtCraft").join("EffectCraft"),
-                l.join("ArtCraft").join("EffectCraft"),
-            ];
-            for r in roots {
-                dirs.push(r.clone());
-                if let Ok(rd) = std::fs::read_dir(&r) {
-                    for entry in rd.flatten() {
-                        let p = entry.path();
-                        if p.is_dir() {
-                            dirs.push(p);
-                        }
-                    }
-                }
-            }
+            installed_roots.push(l.join("Programs").join("ArtCraft").join("EffectCraft"));
+            portable_roots.push(l.join("ArtCraft-Portable").join("EffectCraft"));
+            portable_roots.push(l.join("EffectCraft"));
+            portable_roots.push(l.join("ArtCraft").join("EffectCraft"));
         }
         for var in ["ProgramFiles", "ProgramFiles(x86)", "USERPROFILE"] {
             if let Ok(base) = env::var(var) {
                 let p = PathBuf::from(base);
-                dirs.push(p.join("ArtCraft").join("EffectCraft"));
-                dirs.push(p.join("EffectCraft"));
+                installed_roots.push(p.join("ArtCraft").join("EffectCraft"));
+                portable_roots.push(p.join("EffectCraft"));
             }
         }
-        dirs.push(PathBuf::from("C:/EffectCraft"));
+        portable_roots.push(PathBuf::from("C:/EffectCraft"));
+
+        let ordered: Vec<PathBuf> = if prefer_portable {
+            portable_roots.into_iter().chain(installed_roots).collect()
+        } else {
+            installed_roots.into_iter().chain(portable_roots).collect()
+        };
+        for r in ordered {
+            dirs.push(r.clone());
+            if let Ok(rd) = std::fs::read_dir(&r) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        dirs.push(p);
+                    }
+                }
+            }
+        }
     } else if cfg!(target_os = "macos") {
         dirs.push(PathBuf::from("/Applications/EffectCraft.app/Contents/MacOS"));
         if let Ok(home) = env::var("HOME") {

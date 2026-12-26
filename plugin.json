@@ -1,8 +1,8 @@
 {
   "name": "kdenlive",
   "displayName": "Kdenlive Video Editor (Rust)",
-  "description": "Servidor MCP nativo em Rust (81 ferramentas) para edição completa de projetos Kdenlive (.kdenlive / MLT XML) + ponte EffectCraft Motion Graphics + sistema unificado de Bibliotecas Locais e Provedores Externos Opcionais v0.10.0 (múltiplas pastas locais, auto-descoberta Kdenlive/EffectCraft, staging seguro 3D/glTF, provedores zero-auth opt-in com CREDITS.md automático, Dynamic Link ProRes 4444 RGBA, undo/snapshots, legendas ASS, chroma key + despill, proxy swap e exportação GPU).",
-  "version": "0.10.0",
+  "description": "Servidor MCP nativo em Rust (110 ferramentas, 7 resources, 10 prompts e 5 skills modulares) para edição completa de projetos Kdenlive (.kdenlive / MLT XML) + Onda 4 (STT Whisper/Vosk karaoke, sync multicâmera por waveform, sequências aninhadas e fila multi-formato) + NLE Pro MLT + EffectCraft VFX Round-Trip + família ArtCraft/CraftSuite (instalado MSI + portátil ZIP + craft-ai-mcp) + Bibliotecas Locais e Provedores Externos Opcionais.",
+  "version": "0.12.0",
   "suggestedPrompts": [
     "Verifique meu ambiente, GPU, encoders de hardware e disponibilidade do EffectCraft para o Kdenlive",
     "Crie um projeto Kdenlive com preset youtube_1080p30, remova silêncios e adicione lower thirds animados com EffectCraft",

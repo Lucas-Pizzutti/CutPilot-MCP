@@ -279,8 +279,8 @@ pub fn run_ec_commands_batch(
         let stdout_txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let detail = json_err
             .filter(|s| !s.is_empty())
-            .or_else(|| if !stderr_txt.is_empty() { Some(stderr_txt) } else { None })
-            .or_else(|| if !stdout_txt.is_empty() { Some(stdout_txt) } else { None })
+            .or(if !stderr_txt.is_empty() { Some(stderr_txt) } else { None })
+            .or(if !stdout_txt.is_empty() { Some(stdout_txt) } else { None })
             .unwrap_or_else(|| format!("exit {:?}", out.status.code()));
         return Err(AppError::process(format!(
             "effectcraft-cli run falhou: {detail}"
@@ -855,9 +855,9 @@ fn format_script_error(
             let target_idx = user_line.saturating_sub(1).min(lines.len().saturating_sub(1));
             let start = target_idx.saturating_sub(2);
             let end = (target_idx + 2).min(lines.len().saturating_sub(1));
-            for idx in start..=end {
+            for (idx, line) in lines.iter().enumerate().take(end + 1).skip(start) {
                 let marker = if idx == target_idx { ">" } else { " " };
-                snippet_lines.push(format!("{marker} {:>4} | {}", idx + 1, lines[idx]));
+                snippet_lines.push(format!("{marker} {:>4} | {}", idx + 1, line));
             }
         }
         let mut app_err = AppError::process(format!(
@@ -1037,7 +1037,7 @@ fn looks_like_gpu_error(output: &Output) -> bool {
     if combined.trim().is_empty() {
         return match output.status.code() {
             None => true,
-            Some(code) => code < 0 || code > 128,
+            Some(code) => !(0..=128).contains(&code),
         };
     }
     false
@@ -1586,6 +1586,7 @@ struct PreparedProject {
 /// Prepares a temporary `.ecproj` when using a script, builtin template, fit resize, or
 /// applying text/property overrides so source templates and original user projects are
 /// never modified in place.
+#[allow(clippy::too_many_arguments)]
 fn prepare_project_with_overrides(
     cli: &Path,
     work: &TempWorkDir,
@@ -2146,6 +2147,7 @@ fn collect_png_sequence_outputs(requested_out: &Path) -> Vec<PathBuf> {
     frames
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_single_frame_with_fallback(
     cli: &Path,
     prepared: &PreparedSource,
@@ -2294,7 +2296,7 @@ fn execute_effectcraft_render(
         }
 
         let cols = (n as f64).sqrt().ceil().clamp(1.0, 4.0) as usize;
-        let rows = (n + cols - 1) / cols;
+        let rows = n.div_ceil(cols);
         let thumb_w = opts.thumb_width.clamp(160, 1920);
         let pattern = frames_dir.join("f_%03d.png");
         let vf = format!("scale={thumb_w}:-1,tile={cols}x{rows}");

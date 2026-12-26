@@ -221,7 +221,7 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
 
     let res_resp = client.request(4, "resources/list", json!({}));
     let resources = res_resp["result"]["resources"].as_array().expect("resources array");
-    assert_eq!(resources.len(), 5, "expected 5 MCP resources: {res_resp}");
+    assert_eq!(resources.len(), 7, "expected 7 MCP resources: {res_resp}");
     let res_read_presets = client.request(41, "resources/read", json!({ "uri": "kdenlive://presets" }));
     assert_eq!(
         res_read_presets["result"]["contents"][0]["uri"],
@@ -250,7 +250,7 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
 
     let prompts_resp = client.request(5, "prompts/list", json!({}));
     let prompts = prompts_resp["result"]["prompts"].as_array().expect("prompts array");
-    assert_eq!(prompts.len(), 6, "expected 6 MCP prompts: {prompts_resp}");
+    assert_eq!(prompts.len(), 10, "expected 10 MCP prompts: {prompts_resp}");
     let prompt_get = client.request(
         51,
         "prompts/get",
@@ -278,12 +278,12 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         json!("2025-06-18")
     );
 
-    // 1d. tools/list: exactly 81 unique tools, inputSchema.type == "object", zero empty `{}` schemas, coherent annotations
+    // 1d. tools/list: exactly 110 unique tools, inputSchema.type == "object", zero empty `{}` schemas, coherent annotations
     let tools_resp = client.request(7, "tools/list", json!({}));
     let tools = tools_resp["result"]["tools"]
         .as_array()
         .expect("result.tools array");
-    assert_eq!(tools.len(), 81, "expected exactly 81 MCP tools");
+    assert_eq!(tools.len(), 110, "expected exactly 110 MCP tools, got {}", tools.len());
 
     let expected_read_only: HashSet<&str> = [
         "kdenlive_check_environment",
@@ -304,6 +304,7 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_list_motion_graphics",
         "kdenlive_list_libraries",
         "kdenlive_search_library",
+        "kdenlive_check_craft_suite",
     ]
     .into_iter()
     .collect();
@@ -331,6 +332,23 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_update_motion_graphic",
         "kdenlive_create_effectcraft_template",
         "kdenlive_remove_library",
+        "kdenlive_render_scopes",
+        "kdenlive_create_thumbnail",
+        "kdenlive_soundcraft_roundtrip",
+        "kdenlive_render_vector_asset",
+        "kdenlive_add_2d_animation",
+        "kdenlive_develop_photo_sequence",
+        "kdenlive_import_deck_as_video",
+        "kdenlive_vfx_roto_isolate",
+        "kdenlive_vfx_remove_object",
+        "kdenlive_vfx_track_and_pin",
+        "kdenlive_vfx_warp_stabilize",
+        "kdenlive_add_audio_reactive_graphic",
+        "kdenlive_import_aep_motion",
+        "kdenlive_interchange_timeline",
+        "kdenlive_transcribe_audio",
+        "kdenlive_sync_multicam_audio",
+        "kdenlive_batch_export",
     ]
     .into_iter()
     .collect();
@@ -345,6 +363,7 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_sync_library",
         "kdenlive_stage_asset",
         "kdenlive_export_credits",
+        "kdenlive_relink_media",
     ]
     .into_iter()
     .collect();

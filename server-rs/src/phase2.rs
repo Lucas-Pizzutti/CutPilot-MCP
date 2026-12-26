@@ -184,7 +184,7 @@ pub fn find_linked_targets(
             }
         }
 
-        if let Some(m) = exact_match.or_else(|| if is_explicit { aligned_match } else { None }) {
+        if let Some(m) = exact_match.or(if is_explicit { aligned_match } else { None }) {
             matches.push((cand_id, m));
         }
     }
@@ -346,6 +346,7 @@ fn compute_title_box_and_pos(
     (x, y, box_w, box_h)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_kdenlivetitle_xml_with_duration(
     width: u32,
     height: u32,
@@ -850,6 +851,7 @@ pub fn add_fade_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
 // kdenlive_transform_clip (PiP, Reframe, Scale, Position, Rotation, Opacity)
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn compute_rect(
     canvas_w: f64,
     canvas_h: f64,

@@ -103,13 +103,12 @@ pub fn download(asset_id: &str, variant: Option<&str>, base_dir: &Path) -> AppRe
                     let attr = dl.get("attribute").and_then(Value::as_str).unwrap_or("");
                     let link = dl.get("downloadLink").and_then(Value::as_str).unwrap_or("");
                     let fname = dl.get("fileName").and_then(Value::as_str).unwrap_or("asset.zip");
-                    if link.starts_with("https://") {
-                        if attr.to_ascii_uppercase().contains(&want) || chosen_url.is_none() {
-                            chosen_url = Some(link.to_string());
-                            chosen_name = Some(fname.to_string());
-                            if attr.to_ascii_uppercase().contains(&want) {
-                                break;
-                            }
+                    if link.starts_with("https://")
+                        && (attr.to_ascii_uppercase().contains(&want) || chosen_url.is_none()) {
+                        chosen_url = Some(link.to_string());
+                        chosen_name = Some(fname.to_string());
+                        if attr.to_ascii_uppercase().contains(&want) {
+                            break;
                         }
                     }
                 }

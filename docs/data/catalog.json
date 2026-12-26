@@ -1,0 +1,2899 @@
+{
+    "tools":  [
+                  {
+                      "name":  "kdenlive_check_environment",
+                      "description":  "Detecta Kdenlive, melt, ffmpeg, ffprobe, GPUs e encoders de hardware (Intel QSV / NVIDIA NVENC / AMD AMF / VAAPI / VideoToolbox) no sistema (resultado em cache; passe refresh=true para revalidar).",
+                      "required":  null,
+                      "params":  "refresh"
+                  },
+                  {
+                      "name":  "kdenlive_list_presets",
+                      "description":  "Lista presets prontos de projeto (1080p, 4K, Reels 9:16, 1:1, Cinema) e de exportação.",
+                      "required":  null,
+                      "params":  null
+                  },
+                  {
+                      "name":  "kdenlive_create_project",
+                      "description":  "Cria um novo projeto .kdenlive (MLT XML) com preset ou perfil customizado, faixas V/A e composições automáticas. Regra padrão: mantenha resolução, aspect ratio e FPS originais do vídeo (obtidos via kdenlive_probe_media), salvo pedido explícito do usuário.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "audio_tracks",
+                                     "colorspace",
+                                     "fps_den",
+                                     "fps_num",
+                                     "height",
+                                     "match_media",
+                                     "overwrite",
+                                     "preset",
+                                     "profile_description",
+                                     "project_path",
+                                     "video_tracks",
+                                     "width"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_inspect_project",
+                      "description":  "Inspeciona um projeto .kdenlive: profile, bin, mídias faltando no disco, faixas, clipes, filtros, transições e marcadores. Use summary_only=true ou track=\u0027V1\u0027 para economizar tokens em projetos longos.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "include_entries",
+                                     "project_path",
+                                     "summary_only",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_track",
+                      "description":  "Adiciona uma nova faixa de vídeo ou áudio ao projeto e conecta automaticamente ao tractor principal.",
+                      "required":  [
+                                       "project_path",
+                                       "name"
+                                   ],
+                      "params":  [
+                                     "is_audio",
+                                     "name",
+                                     "project_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_marker",
+                      "description":  "Adiciona um marcador/guia (capítulo ou anotação) na timeline do projeto .kdenlive.",
+                      "required":  [
+                                       "project_path",
+                                       "time_tc",
+                                       "comment"
+                                   ],
+                      "params":  [
+                                     "category",
+                                     "comment",
+                                     "project_path",
+                                     "time_tc"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_probe_media",
+                      "description":  "Lê metadados completos (duração, resolução, fps, codecs, áudio) de um arquivo via ffprobe.",
+                      "required":  "media_path",
+                      "params":  "media_path"
+                  },
+                  {
+                      "name":  "kdenlive_probe_batch",
+                      "description":  "Analisa vários arquivos de mídia em paralelo usando threads nativas em Rust.",
+                      "required":  "media_paths",
+                      "params":  "media_paths"
+                  },
+                  {
+                      "name":  "kdenlive_import_media",
+                      "description":  "Importa vídeo, áudio ou imagem para o bin do projeto .kdenlive.",
+                      "required":  [
+                                       "project_path",
+                                       "media_path"
+                                   ],
+                      "params":  [
+                                     "duration_seconds",
+                                     "media_path",
+                                     "producer_id",
+                                     "project_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_detect_silence",
+                      "description":  "Detecta silêncios e segmentos de fala (com padding configurável) via ffmpeg silencedetect.",
+                      "required":  "media_path",
+                      "params":  [
+                                     "media_path",
+                                     "min_duration",
+                                     "noise_db",
+                                     "padding_s"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_detect_scenes",
+                      "description":  "Detecta cortes/mudanças de cena automaticamente em um vídeo via ffmpeg.",
+                      "required":  "media_path",
+                      "params":  [
+                                     "media_path",
+                                     "threshold"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_generate_proxy",
+                      "description":  "Gera um proxy leve em resolução reduzida (com aceleração por GPU quando disponível).",
+                      "required":  [
+                                       "media_path",
+                                       "output_path"
+                                   ],
+                      "params":  [
+                                     "hw_accel",
+                                     "media_path",
+                                     "output_path",
+                                     "width"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_clip",
+                      "description":  "Insere um clipe numa faixa (V1, V2, A1, A2...), importando a mídia automaticamente se necessário.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "duration",
+                                     "in_tc",
+                                     "media_path",
+                                     "out_tc",
+                                     "position_tc",
+                                     "producer_id",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_trim_clip",
+                      "description":  "Altera os pontos in/out de um clipe existente em uma faixa (preserva contagem exata de frames; suporta sincronia A/V via linked_tracks ou auto_link).",
+                      "required":  [
+                                       "project_path",
+                                       "track",
+                                       "entry_index"
+                                   ],
+                      "params":  [
+                                     "auto_link",
+                                     "entry_index",
+                                     "in_tc",
+                                     "linked_tracks",
+                                     "out_tc",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_split_clip",
+                      "description":  "Divide um clipe em dois num timestamp específico preservando os filtros nos dois lados (suporta sincronia A/V via linked_tracks ou auto_link).",
+                      "required":  [
+                                       "project_path",
+                                       "track",
+                                       "entry_index",
+                                       "split_at"
+                                   ],
+                      "params":  [
+                                     "auto_link",
+                                     "entry_index",
+                                     "linked_tracks",
+                                     "project_path",
+                                     "relative_to_clip",
+                                     "split_at",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_move_clip",
+                      "description":  "Move um clipe para outra posição ou outra faixa (suporta linked_tracks/auto_link ao reordenar na mesma faixa).",
+                      "required":  [
+                                       "project_path",
+                                       "from_track",
+                                       "entry_index"
+                                   ],
+                      "params":  [
+                                     "auto_link",
+                                     "entry_index",
+                                     "from_track",
+                                     "linked_tracks",
+                                     "project_path",
+                                     "to_index",
+                                     "to_track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_remove_clip",
+                      "description":  "Remove um clipe ou blank de uma faixa (ripple=true puxa os seguintes; ripple=false deixa blank; suporta linked_tracks/auto_link).",
+                      "required":  [
+                                       "project_path",
+                                       "track",
+                                       "entry_index"
+                                   ],
+                      "params":  [
+                                     "auto_link",
+                                     "entry_index",
+                                     "linked_tracks",
+                                     "project_path",
+                                     "ripple",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_gap",
+                      "description":  "Insere um espaço vazio (\u003cblank\u003e) em uma faixa.",
+                      "required":  [
+                                       "project_path",
+                                       "track",
+                                       "duration"
+                                   ],
+                      "params":  [
+                                     "at_index",
+                                     "duration",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_auto_cut_silence",
+                      "description":  "Detecta silêncios no vídeo e monta automaticamente a timeline já cortada apenas com os segmentos de fala.",
+                      "required":  [
+                                       "project_path",
+                                       "media_path"
+                                   ],
+                      "params":  [
+                                     "also_audio_track",
+                                     "media_path",
+                                     "min_duration",
+                                     "noise_db",
+                                     "padding_s",
+                                     "project_path",
+                                     "replace_track",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_title",
+                      "description":  "Cria um clipe de texto/título (MLT qtext ou kdenlivetitle nativo editável na GUI) e insere em uma faixa (padrão V2).",
+                      "required":  [
+                                       "project_path",
+                                       "text"
+                                   ],
+                      "params":  [
+                                     "bg_color",
+                                     "color",
+                                     "duration",
+                                     "font_family",
+                                     "font_size",
+                                     "halign",
+                                     "outline",
+                                     "outline_color",
+                                     "position_tc",
+                                     "project_path",
+                                     "text",
+                                     "title_engine",
+                                     "track",
+                                     "valign"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_import_subtitles",
+                      "description":  "Importa um arquivo .srt (parser nativo em Rust) e cria legendas sincronizadas numa faixa de vídeo.",
+                      "required":  [
+                                       "project_path",
+                                       "srt_path"
+                                   ],
+                      "params":  [
+                                     "bg_color",
+                                     "color",
+                                     "font_family",
+                                     "font_size",
+                                     "outline",
+                                     "outline_color",
+                                     "project_path",
+                                     "srt_path",
+                                     "title_engine",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_filter",
+                      "description":  "Adiciona um filtro/efeito MLT (volume, brightness, fadein, fadeout, avfilter.*) a um clipe ou faixa inteira. Regra padrão: não adicione bordas pretas/letterbox (ex.: frei0r.letterb0xed, pad/crop com barras), salvo pedido explícito do usuário.",
+                      "required":  [
+                                       "project_path",
+                                       "track",
+                                       "mlt_service"
+                                   ],
+                      "params":  [
+                                     "allow_letterbox",
+                                     "entry_index",
+                                     "in_tc",
+                                     "mlt_service",
+                                     "out_tc",
+                                     "params",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_speed",
+                      "description":  "Adiciona um clipe com velocidade alterada (timewarp) — ex.: 2.0x acelerado ou 0.5x câmera lenta.",
+                      "required":  [
+                                       "project_path",
+                                       "media_path"
+                                   ],
+                      "params":  [
+                                     "media_path",
+                                     "position_tc",
+                                     "project_path",
+                                     "speed",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_transition",
+                      "description":  "Adiciona uma transição MLT (luma, mix, qtblend) entre duas faixas do tractor principal (aceita índice inteiro ou nome da faixa como \u0027V1\u0027/\u0027V2\u0027, e suporta luma_name de assets/lumas/).",
+                      "required":  [
+                                       "project_path",
+                                       "a_track",
+                                       "b_track",
+                                       "in_tc",
+                                       "out_tc"
+                                   ],
+                      "params":  [
+                                     "a_track",
+                                     "assets_dir",
+                                     "b_track",
+                                     "in_tc",
+                                     "luma_name",
+                                     "mlt_service",
+                                     "out_tc",
+                                     "params",
+                                     "project_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_lossless_cut",
+                      "description":  "Corte instantâneo sem reencodar (ffmpeg -c copy) e sem perda de qualidade.",
+                      "required":  [
+                                       "media_path",
+                                       "output_path"
+                                   ],
+                      "params":  [
+                                     "end_tc",
+                                     "media_path",
+                                     "output_path",
+                                     "start_tc"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_extract_audio",
+                      "description":  "Extrai áudio de um vídeo (ex.: WAV 16kHz mono para transcrição/Whisper, FLAC, MP3 ou AAC).",
+                      "required":  [
+                                       "media_path",
+                                       "output_path"
+                                   ],
+                      "params":  [
+                                     "format",
+                                     "media_path",
+                                     "mono",
+                                     "output_path",
+                                     "sample_rate"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_render_preview",
+                      "description":  "Renderiza um frame PNG de pré-visualização da timeline do projeto usando melt (opcionalmente retornando imagem inline em base64 com return_image=true).",
+                      "required":  [
+                                       "project_path",
+                                       "output_path"
+                                   ],
+                      "params":  [
+                                     "output_path",
+                                     "project_path",
+                                     "return_image",
+                                     "time_tc"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_generate_filmstrip",
+                      "description":  "Gera um mosaico (contact sheet) de frames distribuídos ao longo de um vídeo via ffmpeg (opcionalmente retornando imagem inline em base64 com return_image=true).",
+                      "required":  [
+                                       "media_path",
+                                       "output_path"
+                                   ],
+                      "params":  [
+                                     "cols",
+                                     "media_path",
+                                     "output_path",
+                                     "return_image",
+                                     "rows",
+                                     "thumb_width"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_export_video",
+                      "description":  "Exporta o projeto .kdenlive via melt com preset e aceleração automática de GPU (Intel QSV / NVENC / AMF / Linux VAAPI / macOS VideoToolbox) + fallback CPU, progresso em tempo real e suporte a intervalo parcial (in_tc/out_tc).",
+                      "required":  [
+                                       "project_path",
+                                       "output_path"
+                                   ],
+                      "params":  [
+                                     "acodec",
+                                     "audio_bitrate",
+                                     "crf",
+                                     "encoder_preset",
+                                     "hw_accel",
+                                     "in_tc",
+                                     "out_tc",
+                                     "output_path",
+                                     "pix_fmt",
+                                     "preset",
+                                     "project_path",
+                                     "vcodec"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_open_in_app",
+                      "description":  "Abre o projeto .kdenlive diretamente no app gráfico do Kdenlive.",
+                      "required":  "project_path",
+                      "params":  "project_path"
+                  },
+                  {
+                      "name":  "kdenlive_auto_project_from_media",
+                      "description":  "Cria um projeto .kdenlive já espelhando exatamente resolução, aspect ratio e FPS do vídeo original e insere o clipe em V1 (e A1 se tiver áudio).",
+                      "required":  [
+                                       "project_path",
+                                       "media_path"
+                                   ],
+                      "params":  [
+                                     "audio_tracks",
+                                     "media_path",
+                                     "overwrite",
+                                     "project_path",
+                                     "video_tracks"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_list_effects",
+                      "description":  "Lista e busca entre os 600+ filtros reais instalados no melt (em cache; passe refresh=true para recarregar) e relata suporte a lut3d/lv2/movit.",
+                      "required":  null,
+                      "params":  [
+                                     "category",
+                                     "limit",
+                                     "query",
+                                     "refresh"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_inspect_effect",
+                      "description":  "Inspeciona os parâmetros exatos (identifier, type, default, min, max) de qualquer filtro MLT/Frei0r/avfilter diretamente no melt.",
+                      "required":  "mlt_service",
+                      "params":  "mlt_service"
+                  },
+                  {
+                      "name":  "kdenlive_list_assets",
+                      "description":  "Lista a biblioteca local assets/ do MCP: presets de efeitos (presets.json), LUTs .cube/.3dl, overlays, máscaras luma (.pgm/.png) e SFX.",
+                      "required":  null,
+                      "params":  "assets_dir"
+                  },
+                  {
+                      "name":  "kdenlive_apply_effect_preset",
+                      "description":  "Aplica um preset curado de múltiplos filtros de assets/presets.json (sem bordas pretas) a um clipe ou faixa inteira, com intensidade ajustável.",
+                      "required":  [
+                                       "project_path",
+                                       "preset_name"
+                                   ],
+                      "params":  [
+                                     "assets_dir",
+                                     "entry_index",
+                                     "in_tc",
+                                     "intensity",
+                                     "out_tc",
+                                     "preset_name",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_apply_lut",
+                      "description":  "Aplica um LUT 3D (.cube/.3dl) de assets/luts/ ou caminho externo via avfilter.lut3d, formatando caminhos Windows automaticamente.",
+                      "required":  [
+                                       "project_path",
+                                       "lut"
+                                   ],
+                      "params":  [
+                                     "assets_dir",
+                                     "entry_index",
+                                     "in_tc",
+                                     "interp",
+                                     "lut",
+                                     "out_tc",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_overlay",
+                      "description":  "Adiciona um overlay de assets/overlays/ ou arquivo externo em V2 (ou outra faixa) configurando automaticamente blend mode (screen, plus/add, overlay, multiply, lighten) e opacidade.",
+                      "required":  [
+                                       "project_path",
+                                       "overlay"
+                                   ],
+                      "params":  [
+                                     "assets_dir",
+                                     "base_track",
+                                     "blend_mode",
+                                     "clamp_to_video",
+                                     "duration",
+                                     "opacity",
+                                     "overlay",
+                                     "position_tc",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_sfx",
+                      "description":  "Insere um efeito sonoro de assets/sfx/ ou arquivo externo em A2 (ou outra faixa de áudio) com volume e fade-in/fade-out automáticos.",
+                      "required":  [
+                                       "project_path",
+                                       "sfx"
+                                   ],
+                      "params":  [
+                                     "assets_dir",
+                                     "clamp_to_video",
+                                     "duration",
+                                     "fade_in_s",
+                                     "fade_out_s",
+                                     "position_tc",
+                                     "project_path",
+                                     "sfx",
+                                     "track",
+                                     "volume"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_keyframes",
+                      "description":  "Adiciona um filtro MLT com keyframes animados exatos em frames (relativos ao início do clipe quando entry_index é passado, sem desligar o filtro após o último keyframe).",
+                      "required":  [
+                                       "project_path",
+                                       "track",
+                                       "mlt_service",
+                                       "property",
+                                       "keyframes"
+                                   ],
+                      "params":  [
+                                     "clip_to_keyframes",
+                                     "entry_index",
+                                     "extra_params",
+                                     "in_tc",
+                                     "keyframes",
+                                     "mlt_service",
+                                     "out_tc",
+                                     "project_path",
+                                     "property",
+                                     "relative_to_clip",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_apply_ken_burns",
+                      "description":  "Aplica movimento suave de câmera/zoom (push_in, pull_out, pan_left, pan_right, hero_focus_right, hero_focus_left ou zoom/centro custom) sem bordas pretas.",
+                      "required":  [
+                                       "project_path",
+                                       "entry_index"
+                                   ],
+                      "params":  [
+                                     "center_x",
+                                     "center_x_end",
+                                     "center_x_start",
+                                     "center_y",
+                                     "center_y_end",
+                                     "center_y_start",
+                                     "entry_index",
+                                     "preset",
+                                     "project_path",
+                                     "track",
+                                     "zoom_end",
+                                     "zoom_start"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_remove_filter",
+                      "description":  "Remove filtro(s) de uma faixa ou clipe por filter_id ou mlt_service (ex.: remover frei0r.letterb0xed).",
+                      "required":  [
+                                       "project_path",
+                                       "track"
+                                   ],
+                      "params":  [
+                                     "entry_index",
+                                     "filter_id",
+                                     "mlt_service",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_analyze_audio",
+                      "description":  "Mede volume médio/pico (volumedetect) e loudness integrado EBU R128 (LUFS/LRA/True Peak) e sugere ganho seguro sem clipping.",
+                      "required":  "media_path",
+                      "params":  [
+                                     "media_path",
+                                     "target_lufs"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_detect_beats",
+                      "description":  "Detecta picos rítmicos / batidas do áudio em Rust nativo (RMS em janelas de 50 ms) para sincronizar cortes, flashes e SFX.",
+                      "required":  "media_path",
+                      "params":  [
+                                     "media_path",
+                                     "min_gap_s",
+                                     "sensitivity"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_render_contact_sheet",
+                      "description":  "Renderiza em paralelo (até 4 workers) um mosaico da timeline editada do projeto .kdenlive via melt + ffmpeg (com progresso MCP por frame e return_image=true opcional).",
+                      "required":  [
+                                       "project_path",
+                                       "output_path"
+                                   ],
+                      "params":  [
+                                     "cols",
+                                     "output_path",
+                                     "project_path",
+                                     "return_image",
+                                     "rows",
+                                     "thumb_width"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_normalize_audio",
+                      "description":  "Mede o áudio via EBU R128/volumedetect e aplica automaticamente o filtro volume seguro sem clipping nem avisos do buffer sink.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "entry_index",
+                                     "media_path",
+                                     "project_path",
+                                     "target_lufs",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_cross_transition",
+                      "description":  "Atalho 1-chamada para transição A/B real com sobreposição (suporta V1-\u003eV2 e ping-pong V2-\u003eV1): insere o próximo clipe em to_track sobrepondo o final de from_track e adiciona transição luma (dissolve/wipe/iris) ou qtblend.",
+                      "required":  [
+                                       "project_path",
+                                       "media_path"
+                                   ],
+                      "params":  [
+                                     "assets_dir",
+                                     "audio_to_track",
+                                     "from_track",
+                                     "in_tc",
+                                     "include_audio",
+                                     "luma_name",
+                                     "media_path",
+                                     "mlt_service",
+                                     "out_tc",
+                                     "overlap_s",
+                                     "project_path",
+                                     "reverse",
+                                     "softness",
+                                     "to_track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_batch_edit",
+                      "description":  "Executa múltiplas operações de edição no mesmo projeto .kdenlive em uma única transação atômica em memória (1 leitura, 1 save; rollback total em caso de erro).",
+                      "required":  [
+                                       "project_path",
+                                       "operations"
+                                   ],
+                      "params":  [
+                                     "operations",
+                                     "project_path",
+                                     "stop_on_error"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_remove_transition",
+                      "description":  "Remove uma ou mais transições do tractor principal por transition_id, mlt_service ou a_track/b_track.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "a_track",
+                                     "b_track",
+                                     "include_internal",
+                                     "mlt_service",
+                                     "project_path",
+                                     "transition_id"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_update_filter",
+                      "description":  "Atualiza parâmetros (params) e/ou in_tc/out_tc de um filtro existente preservando sua posição exata na pilha de filtros.",
+                      "required":  [
+                                       "project_path",
+                                       "track"
+                                   ],
+                      "params":  [
+                                     "entry_index",
+                                     "filter_id",
+                                     "in_tc",
+                                     "mlt_service",
+                                     "out_tc",
+                                     "params",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_remove_marker",
+                      "description":  "Remove marcadores/guias da timeline por índice, texto do comentário, timestamp ou limpa todos (clear_all=true).",
+                      "required":  "project_path",
+                      "params":  [
+                                     "clear_all",
+                                     "comment",
+                                     "index",
+                                     "project_path",
+                                     "time_tc"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_remove_track",
+                      "description":  "Remove uma faixa do projeto e suas transições vinculadas, reindexando automaticamente a_track/b_track no tractor principal.",
+                      "required":  [
+                                       "project_path",
+                                       "track"
+                                   ],
+                      "params":  [
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_set_track_state",
+                      "description":  "Renomeia, muta (muted), oculta vídeo (hidden) ou bloqueia (locked) uma faixa do projeto.",
+                      "required":  [
+                                       "project_path",
+                                       "track"
+                                   ],
+                      "params":  [
+                                     "hidden",
+                                     "locked",
+                                     "muted",
+                                     "name",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_update_title",
+                      "description":  "Edita texto, fonte, tamanho, cor, fundo, contorno ou alinhamento de um clipe de título (qtext ou kdenlivetitle) existente, preservando CDATA.",
+                      "required":  [
+                                       "project_path",
+                                       "producer_id"
+                                   ],
+                      "params":  [
+                                     "bg_color",
+                                     "color",
+                                     "font_family",
+                                     "font_size",
+                                     "halign",
+                                     "outline",
+                                     "outline_color",
+                                     "producer_id",
+                                     "project_path",
+                                     "text",
+                                     "valign"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_fade",
+                      "description":  "Aplica fade-in e/ou fade-out de vídeo (brightness) ou áudio (volume) em 1 chamada, com frames exatos relativos ao clipe ou faixa.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "entry_index",
+                                     "fade_in_s",
+                                     "fade_out_s",
+                                     "kind",
+                                     "peak_level",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_transform_clip",
+                      "description":  "Posiciona, redimensiona, rotaciona e ajusta opacidade de um clipe via qtblend (ideal para Picture-in-Picture, split-screen left_half/right_half e animações).",
+                      "required":  "project_path",
+                      "params":  [
+                                     "anchor",
+                                     "distort",
+                                     "end_opacity",
+                                     "end_scale",
+                                     "end_x",
+                                     "end_y",
+                                     "entry_index",
+                                     "height",
+                                     "margin",
+                                     "opacity",
+                                     "project_path",
+                                     "rotation",
+                                     "scale",
+                                     "track",
+                                     "width",
+                                     "x",
+                                     "y"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_duck_audio",
+                      "description":  "Aplica audio ducking automático na faixa de música (A2) abaixando o volume suavemente durante os trechos de fala de voice_track, voice_media_path ou speech_segments.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "attack_s",
+                                     "duck_volume",
+                                     "entry_index",
+                                     "min_silence_s",
+                                     "music_track",
+                                     "noise_db",
+                                     "normal_volume",
+                                     "padding_s",
+                                     "project_path",
+                                     "release_s",
+                                     "speech_segments",
+                                     "voice_media_path",
+                                     "voice_track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_validate_project",
+                      "description":  "Valida a integridade do projeto .kdenlive antes de exportar: mídias faltando, referências quebradas, ranges inválidos (out \u003c in), índices de tractor e filtros problemáticos.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "check_melt_filters",
+                                     "project_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_undo",
+                      "description":  "Desfaz uma ou mais edições restaurando um snapshot automático salvo em .\u003cprojeto\u003e.kdenlive.history/ (consumindo o snapshot restaurado para que chamadas consecutivas voltem múltiplos passos).",
+                      "required":  "project_path",
+                      "params":  [
+                                     "project_path",
+                                     "snapshot_id",
+                                     "steps"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_list_snapshots",
+                      "description":  "Lista os snapshots automáticos de histórico (.kdenlive.history/) disponíveis para um projeto, ordenados do mais recente para o mais antigo.",
+                      "required":  "project_path",
+                      "params":  "project_path"
+                  },
+                  {
+                      "name":  "kdenlive_export_chapters",
+                      "description":  "Exporta os marcadores/guias do projeto como capítulos formatados para YouTube (MM:SS / HH:MM:SS), FFmpeg ffmetadata (;FFMETADATA1) ou JSON estruturado.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "format",
+                                     "output_path",
+                                     "project_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_chroma_key",
+                      "description":  "Aplica recorte de fundo chroma key (avfilter.chromakey) com remoção de vazamento de cor (avfilter.despill) em uma faixa ou clipe.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "blend",
+                                     "despill",
+                                     "despill_mix",
+                                     "despill_type",
+                                     "entry_index",
+                                     "in_tc",
+                                     "key_color",
+                                     "out_tc",
+                                     "project_path",
+                                     "similarity",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_styled_subtitles",
+                      "description":  "Converte um arquivo .srt em legendas .ass estilizadas (estilo Reels/Shorts/Cinema/Karaoke) com PlayResX/PlayResY do projeto e aplica o filtro avfilter.ass na faixa ou clipe alvo.",
+                      "required":  [
+                                       "project_path",
+                                       "srt_path"
+                                   ],
+                      "params":  [
+                                     "alignment",
+                                     "ass_output_path",
+                                     "back_color",
+                                     "bold",
+                                     "border_style",
+                                     "entry_index",
+                                     "font_name",
+                                     "font_size",
+                                     "margin_l",
+                                     "margin_r",
+                                     "margin_v",
+                                     "outline",
+                                     "outline_color",
+                                     "primary_color",
+                                     "project_path",
+                                     "secondary_color",
+                                     "shadow",
+                                     "srt_path",
+                                     "style_preset",
+                                     "track",
+                                     "uppercase"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_swap_proxy",
+                      "description":  "Alterna a mídia de um producer entre o arquivo proxy leve (mode=\u0027to_proxy\u0027, salvando o caminho original em kdenlive:original_resource) e o arquivo original de alta resolução (mode=\u0027to_original\u0027, individual ou all=true).",
+                      "required":  [
+                                       "project_path",
+                                       "mode"
+                                   ],
+                      "params":  [
+                                     "all",
+                                     "mode",
+                                     "producer_id",
+                                     "project_path",
+                                     "proxy_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_stabilize_video",
+                      "description":  "Estabiliza um vídeo tremido em 2 passos usando FFmpeg vidstabdetect + vidstabtransform com codificação acelerada opcional e progresso em tempo real.",
+                      "required":  [
+                                       "media_path",
+                                       "output_path"
+                                   ],
+                      "params":  [
+                                     "accuracy",
+                                     "hw_accel",
+                                     "media_path",
+                                     "output_path",
+                                     "shakiness",
+                                     "smoothing",
+                                     "zoom"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_inspect_effectcraft",
+                      "description":  "Inspeciona um projeto EffectCraft (.ecproj/.ecprojx), template (.ectemplate com controles Essential Graphics), template local de assets/motion/ ou template built-in (\u0027builtin:\u003cid\u003e\u0027), listando composições, camadas, propriedades editáveis, saúde do projeto (expr.errors + library.missing) e todos os templates disponíveis.",
+                      "required":  null,
+                      "params":  [
+                                     "assets_dir",
+                                     "check_health",
+                                     "comp",
+                                     "ecproj_path",
+                                     "layer",
+                                     "template",
+                                     "use_demo"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_render_effectcraft",
+                      "description":  "Renderiza headless uma composição EffectCraft (.ecproj, template de assets/motion/, \u0027builtin:\u003cid\u003e\u0027, .ectemplate ou script JSX estilo After Effects) para vídeo com canal alpha (ProRes 4444 RGBA/WebM), sequência PNG, frame PNG de prévia ou contact-sheet multi-instantes (preview_times_s com return_image=true).",
+                      "required":  null,
+                      "params":  [
+                                     "allow_missing_effects",
+                                     "assets_dir",
+                                     "audio",
+                                     "comp",
+                                     "ecproj_path",
+                                     "end_s",
+                                     "fit_mode",
+                                     "force_rerender",
+                                     "format",
+                                     "fps",
+                                     "gpu",
+                                     "height",
+                                     "output_path",
+                                     "preview_time_s",
+                                     "preview_times_s",
+                                     "property_overrides",
+                                     "prores_profile",
+                                     "quality",
+                                     "resolution",
+                                     "return_image",
+                                     "script",
+                                     "start_s",
+                                     "template",
+                                     "template_values",
+                                     "text_overrides",
+                                     "thumb_width",
+                                     "transparent",
+                                     "use_demo",
+                                     "webm_codec",
+                                     "width",
+                                     "work_area"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_motion_graphic",
+                      "description":  "Ponte estilo \u0027Dynamic Link\u0027 entre EffectCraft e Kdenlive: renderiza (com cache determinístico em .motion_cache/) um template de assets/motion/, \u0027builtin:\u003cid\u003e\u0027, projeto .ecproj ou script JSX no FPS/resolução do projeto Kdenlive, insere na timeline (V2+) com alpha-over e grava metadados lossless kdenlive:ec_* no producer.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "allow_missing_effects",
+                                     "assets_dir",
+                                     "audio",
+                                     "base_track",
+                                     "blend_mode",
+                                     "clamp_to_video",
+                                     "comp",
+                                     "duration",
+                                     "ecproj_path",
+                                     "end_s",
+                                     "fit_mode",
+                                     "force_rerender",
+                                     "format",
+                                     "gpu",
+                                     "opacity",
+                                     "output_path",
+                                     "position_tc",
+                                     "project_path",
+                                     "property_overrides",
+                                     "prores_profile",
+                                     "quality",
+                                     "resolution",
+                                     "script",
+                                     "start_s",
+                                     "template",
+                                     "template_values",
+                                     "text_overrides",
+                                     "track",
+                                     "transparent",
+                                     "use_demo",
+                                     "webm_codec",
+                                     "work_area"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_list_motion_graphics",
+                      "description":  "Lista todos os motion graphics EffectCraft (Dynamic Link) presentes no projeto .kdenlive, cruzando metadados lossless kdenlive:ec_* com posições na timeline e verificando arquivos obsoletos (stale) ou em tier \u0027draft\u0027 que precisam de conform.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "assets_dir",
+                                     "check_stale",
+                                     "project_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_update_motion_graphic",
+                      "description":  "Atualiza um motion graphic EffectCraft existente in-place (mesclando text_overrides, property_overrides, template_values ou opções de render/qualidade), re-renderizando com cache content-addressed em .\u003cprojeto\u003e.motion_cache/ e preservando posição, filtros MLT, blend e transições na timeline.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "assets_dir",
+                                     "comp",
+                                     "duration",
+                                     "end_s",
+                                     "entry_index",
+                                     "fit_mode",
+                                     "force_rerender",
+                                     "format",
+                                     "fps",
+                                     "gpu",
+                                     "motion_id",
+                                     "producer_id",
+                                     "project_path",
+                                     "property_overrides",
+                                     "prores_profile",
+                                     "quality",
+                                     "replace_property_overrides",
+                                     "resolution",
+                                     "start_s",
+                                     "template_values",
+                                     "text_overrides",
+                                     "track",
+                                     "transparent"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_clean_motion_cache",
+                      "description":  "Audita e limpa arquivos órfãos e sobras temporárias (.effectcraft-cleanup-*) em .\u003cprojeto\u003e.motion_cache/, preservando tudo que está referenciado no .kdenlive atual e (opcionalmente) nos snapshots de histórico.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "dry_run",
+                                     "keep_referenced_by_snapshots",
+                                     "project_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_stinger_transition",
+                      "description":  "Insere uma transição stinger animada com transparência RGBA (EffectCraft) alinhada exatamente ao instante do corte (cut_tc - duration * cover_frame_ratio) em V2+, com SFX sincronizado opcional em A2+.",
+                      "required":  [
+                                       "project_path",
+                                       "cut_tc"
+                                   ],
+                      "params":  [
+                                     "assets_dir",
+                                     "base_track",
+                                     "clamp_to_video",
+                                     "comp",
+                                     "cover_frame_ratio",
+                                     "cut_tc",
+                                     "duration",
+                                     "ecproj_path",
+                                     "format",
+                                     "gpu",
+                                     "project_path",
+                                     "property_overrides",
+                                     "prores_profile",
+                                     "quality",
+                                     "resolution",
+                                     "script",
+                                     "sfx",
+                                     "sfx_track",
+                                     "sfx_volume_db",
+                                     "template",
+                                     "template_values",
+                                     "text_overrides",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_sync_motion_graphics",
+                      "description":  "Gera e posiciona motion graphics EffectCraft sincronizados automaticamente com marcadores/capítulos do projeto (\u0027markers\u0027), batidas detectadas no áudio (\u0027beats\u0027) ou legendas cinéticas a partir de um arquivo .srt (\u0027subtitles\u0027).",
+                      "required":  [
+                                       "project_path",
+                                       "mode"
+                                   ],
+                      "params":  [
+                                     "assets_dir",
+                                     "base_track",
+                                     "beats_source_media",
+                                     "duration",
+                                     "format",
+                                     "gpu",
+                                     "max_items",
+                                     "min_beat_strength",
+                                     "mode",
+                                     "project_path",
+                                     "prores_profile",
+                                     "quality",
+                                     "resolution",
+                                     "sensitivity",
+                                     "srt_path",
+                                     "style_overrides",
+                                     "template",
+                                     "text_preset",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_create_effectcraft_template",
+                      "description":  "Empacota um projeto .ecproj ou script JSX em um Essential Graphics Template reutilizável (.ectemplate) com controles expostos (essential.addProperty), substituições de mídia (essential.addMedia) e regiões de tempo responsivo (comp.responsiveTime intro/outro).",
+                      "required":  "template_name",
+                      "params":  [
+                                     "assets_dir",
+                                     "comp",
+                                     "exposed_controls",
+                                     "media_replacements",
+                                     "output_path",
+                                     "responsive_time",
+                                     "script",
+                                     "source_ecproj",
+                                     "template_name"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_library",
+                      "description":  "Registra uma pasta local de assets (LUTs, lumas, overlays, SFX, música, templates EffectCraft, Lottie, AEP, modelos 3D, fontes, footage, títulos) em ~/.kdenlive-mcp/libraries.json, indexa imediatamente e verifica acessibilidade no sandbox do EffectCraft.",
+                      "required":  "path",
+                      "params":  [
+                                     "default_category",
+                                     "id",
+                                     "name",
+                                     "path",
+                                     "priority",
+                                     "read_only",
+                                     "tags"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_remove_library",
+                      "description":  "Remove uma biblioteca local registrada em ~/.kdenlive-mcp/libraries.json (nunca apaga os arquivos do usuário no disco).",
+                      "required":  "id",
+                      "params":  [
+                                     "delete_cache",
+                                     "id"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_list_libraries",
+                      "description":  "Lista todas as bibliotecas ativas (usuário, KDENLIVE_LIBRARY_PATHS, downloads externos, bundled e pastas nativas do Kdenlive/EffectCraft) com contagem por categoria, diagnóstico do sandbox EffectCraft e status dos provedores externos.",
+                      "required":  null,
+                      "params":  "refresh"
+                  },
+                  {
+                      "name":  "kdenlive_search_library",
+                      "description":  "Busca rápida e paginada em todas as bibliotecas locais ativas por texto, categoria (model, motion, lottie, aep, lut, luma, overlay, sfx, music, font, footage, title, preset), biblioteca, tags, extensão ou proporção.",
+                      "required":  null,
+                      "params":  [
+                                     "aspect_ratio",
+                                     "category",
+                                     "ext",
+                                     "library",
+                                     "limit",
+                                     "offset",
+                                     "query",
+                                     "refresh",
+                                     "tags"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_sync_library",
+                      "description":  "Reindexa uma ou todas as bibliotecas locais atualizando o cache incremental em ~/.kdenlive-mcp/cache/.",
+                      "required":  null,
+                      "params":  [
+                                     "deep_probe",
+                                     "library"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_stage_asset",
+                      "description":  "Faz staging seguro (hardlink no mesmo volume ou cópia deduplicada por hash, preservando texturas/buffers de .gltf) de um asset externo para dentro do diretório do projeto, permitindo acesso pelo servidor MCP sandboxed do EffectCraft.",
+                      "required":  "asset",
+                      "params":  [
+                                     "asset",
+                                     "category",
+                                     "persistent",
+                                     "project_path",
+                                     "target_dir"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_fetch_asset",
+                      "description":  "Busca ou baixa assets de provedores externos OFICIAIS e OPCIONAIS (desligados por padrão; requer opt-in em ~/.kdenlive-mcp/libraries.json). Onda 1 zero-auth: kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie. Salva cache local + sidecar .meta.json de licença/créditos.",
+                      "required":  "provider",
+                      "params":  [
+                                     "action",
+                                     "allow_non_commercial",
+                                     "asset_id",
+                                     "category",
+                                     "limit",
+                                     "provider",
+                                     "query",
+                                     "stage_to_project",
+                                     "target_library",
+                                     "variant"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_export_credits",
+                      "description":  "Gera CREDITS.md e credits.json automaticamente a partir dos sidecars .meta.json dos assets externos baixados, separando atribuições obrigatórias (CC-BY / API credits) de domínio público (CC0 / OFL).",
+                      "required":  null,
+                      "params":  [
+                                     "include_downloads",
+                                     "output_dir",
+                                     "project_path",
+                                     "source_dir",
+                                     "write_files"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_speed_ramp",
+                      "description":  "Aplica speed ramp (curva de velocidade variável) ou reprodução reversa usando MLT \u003cchain\u003e com link nativo \u0027timeremap\u0027, por keyframes explícitos ou presets (ramp_in, ramp_out, pulse_fast, slow_mo_dip, reverse).",
+                      "required":  "project_path",
+                      "params":  [
+                                     "entry_index",
+                                     "image_mode",
+                                     "keyframes",
+                                     "media_path",
+                                     "output_duration_s",
+                                     "pitch",
+                                     "position_tc",
+                                     "preset",
+                                     "producer_id",
+                                     "project_path",
+                                     "source_in_s",
+                                     "source_out_s",
+                                     "speed_after",
+                                     "speed_before",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_freeze_frame",
+                      "description":  "Congela um frame no instante at_tc por duration_s segundos (modo \u0027insert\u0027 divide o clipe e insere o segmento congelado sincronizando áudio via auto_link/linked_tracks; modo \u0027filter\u0027 aplica o filtro MLT \u0027freeze\u0027 no local).",
+                      "required":  [
+                                       "project_path",
+                                       "at_tc"
+                                   ],
+                      "params":  [
+                                     "at_tc",
+                                     "auto_link",
+                                     "duration_s",
+                                     "entry_index",
+                                     "freeze_after",
+                                     "freeze_before",
+                                     "linked_tracks",
+                                     "mode",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_lottie_animation",
+                      "description":  "Insere animação vetorial Lottie/Glaxnimate (.json, .lottie, .rawr) diretamente via producer nativo RGBA \u0027glaxnimate\u0027 com alpha-over (qtblend), sem precisar renderizar ProRes intermediário.",
+                      "required":  [
+                                       "project_path",
+                                       "lottie_path"
+                                   ],
+                      "params":  [
+                                     "assets_dir",
+                                     "background",
+                                     "base_track",
+                                     "blend_mode",
+                                     "duration_s",
+                                     "height",
+                                     "loop",
+                                     "lottie_path",
+                                     "normalized",
+                                     "opacity",
+                                     "position_tc",
+                                     "project_path",
+                                     "scale",
+                                     "track",
+                                     "width",
+                                     "x",
+                                     "y"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_censor_region",
+                      "description":  "Aplica censura/privacidade ou remoção de marca/logo em uma região retangular (suporta coordenadas normalizadas 0..1 ou pixels, e keyframes para alvos em movimento).",
+                      "required":  "project_path",
+                      "params":  [
+                                     "entry_index",
+                                     "height",
+                                     "in_tc",
+                                     "keyframes",
+                                     "mode",
+                                     "normalized",
+                                     "out_tc",
+                                     "project_path",
+                                     "strength",
+                                     "track",
+                                     "width",
+                                     "x",
+                                     "y"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_color_grade",
+                      "description":  "Aplica color grading semântico com filtros MLT calibrados (lift_gamma_gain, avfilter.colortemperature, avfilter.eq, avfilter.vibrance, hslprimaries e avfilter.curves) por preset e/ou ajustes finos.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "contrast",
+                                     "entry_index",
+                                     "exposure",
+                                     "gain",
+                                     "gamma",
+                                     "highlights",
+                                     "hsl_primaries",
+                                     "in_tc",
+                                     "lift",
+                                     "out_tc",
+                                     "preset",
+                                     "project_path",
+                                     "saturation",
+                                     "shadows",
+                                     "temperature_k",
+                                     "track",
+                                     "vibrance"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_enhance_voice",
+                      "description":  "Aplica cadeia modular de limpeza e masterização vocal (highpass, afftdn, agate, dialoguenhance, acompressor, deesser e alimiter) com presets prontos para podcast, YouTube, sala ruidosa e broadcast EBU.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "compressor_ratio",
+                                     "deesser_amount",
+                                     "denoise_nr",
+                                     "dialogue_enhance",
+                                     "enable_gate",
+                                     "entry_index",
+                                     "highpass_hz",
+                                     "in_tc",
+                                     "limiter_db",
+                                     "out_tc",
+                                     "preset",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_audio_visualizer",
+                      "description":  "Adiciona visualizador nativo de áudio MLT (audiowaveform, audiospectrum ou audiolevelgraph) sobre uma faixa ou clipe de vídeo.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "bands",
+                                     "bgcolor",
+                                     "color",
+                                     "color_end",
+                                     "entry_index",
+                                     "fill",
+                                     "gorient",
+                                     "graph_type",
+                                     "in_tc",
+                                     "mirror",
+                                     "out_tc",
+                                     "project_path",
+                                     "rect",
+                                     "style",
+                                     "thickness",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_smart_reframe",
+                      "description":  "Reenquadra vídeo para 9:16, 1:1, 4:5 ou 16:9 sem barras pretas, usando fundo desfocado (mode=\u0027blur_bg\u0027 via pillar_echo) ou corte/pan com foco animável (mode=\u0027crop_pan\u0027 via qtblend).",
+                      "required":  [
+                                       "project_path",
+                                       "target_aspect"
+                                   ],
+                      "params":  [
+                                     "blur",
+                                     "entry_index",
+                                     "focus_points",
+                                     "focus_x",
+                                     "focus_y",
+                                     "mode",
+                                     "project_path",
+                                     "target_aspect",
+                                     "track",
+                                     "update_project_profile",
+                                     "zoom"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_render_scopes",
+                      "description":  "Renderiza painel técnico de 3 escopos de vídeo (Waveform RGB/IRE + Vectorscope + Histogram) em PNG e calcula métricas reais de luminância/saturação/clipping via ffmpeg signalstats. Use return_image=true para exibir o PNG inline.",
+                      "required":  null,
+                      "params":  [
+                                     "media_path",
+                                     "output_path",
+                                     "project_path",
+                                     "return_image",
+                                     "time_tc",
+                                     "width"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_archive_project",
+                      "description":  "Empacota o projeto .kdenlive e todas as mídias/LUTs/legendas/lumas referenciadas em um diretório portátil autossuficiente (output_dir/media/...), reescrevendo caminhos relativos com \u003cmlt root\u003e e podendo podar clipes não usados do bin.",
+                      "required":  [
+                                       "project_path",
+                                       "output_dir"
+                                   ],
+                      "params":  [
+                                     "output_dir",
+                                     "overwrite",
+                                     "project_path",
+                                     "prune_unused"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_relink_media",
+                      "description":  "Localiza mídias faltando em um projeto .kdenlive pesquisando recursivamente em search_dirs e bibliotecas locais configuradas, religando por nome exato, case-insensitive ou stem com suporte a dry_run e salvamento atômico com snapshot.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "dry_run",
+                                     "include_libraries",
+                                     "max_depth",
+                                     "project_path",
+                                     "search_dirs"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_check_craft_suite",
+                      "description":  "Detecta aplicativos ArtCraft (instalados via MSI e portáteis), versões, gateway craft-ai-mcp e recursos disponíveis. Use refresh para atualizar ou install_mode para escolher entre instalado e portátil.",
+                      "required":  null,
+                      "params":  [
+                                     "install_mode",
+                                     "refresh"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_create_thumbnail",
+                      "description":  "Cria capa de imagem ou quadro do projeto em time_tc. Aceita PSD transparente e texto.",
+                      "required":  "output_path",
+                      "params":  [
+                                     "fallback_ffmpeg",
+                                     "format",
+                                     "height",
+                                     "install_mode",
+                                     "output_path",
+                                     "project_path",
+                                     "return_image",
+                                     "source_image_path",
+                                     "subtitle",
+                                     "template_psd",
+                                     "text_overrides",
+                                     "time_tc",
+                                     "title",
+                                     "width"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_soundcraft_roundtrip",
+                      "description":  "Masteriza mídia ou faixas A1/A2 em WAV 48 kHz com SoundCraft e permite reimportar o resultado.",
+                      "required":  null,
+                      "params":  [
+                                     "commands",
+                                     "import_to_project",
+                                     "install_mode",
+                                     "media_path",
+                                     "normalize",
+                                     "output_path",
+                                     "output_track",
+                                     "project_path",
+                                     "session_path",
+                                     "target_lufs",
+                                     "tracks"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_render_vector_asset",
+                      "description":  "Rasteriza vetor para sobreposição RGBA ou máscara luma, ou exporta SVG.",
+                      "required":  [
+                                       "vector_path",
+                                       "output_path"
+                                   ],
+                      "params":  [
+                                     "add_to_track",
+                                     "duration_s",
+                                     "height",
+                                     "install_mode",
+                                     "output_mode",
+                                     "output_path",
+                                     "position_tc",
+                                     "project_path",
+                                     "return_image",
+                                     "vector_path",
+                                     "width"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_2d_animation",
+                      "description":  "Renderiza animação AniCraft com transparência e cache, por padrão em V2.",
+                      "required":  [
+                                       "project_path",
+                                       "anicraft_path"
+                                   ],
+                      "params":  [
+                                     "anicraft_path",
+                                     "format",
+                                     "fps",
+                                     "from_frame",
+                                     "install_mode",
+                                     "position_tc",
+                                     "project_path",
+                                     "scale",
+                                     "to_frame",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_develop_photo_sequence",
+                      "description":  "Revela fotos ordenadas com LightCraft. Use fps para timelapse ou slide_duration_s para apresentação.",
+                      "required":  "output_dir",
+                      "params":  [
+                                     "format",
+                                     "fps",
+                                     "input_dir",
+                                     "install_mode",
+                                     "output_dir",
+                                     "photo_paths",
+                                     "preset_path",
+                                     "project_path",
+                                     "settings",
+                                     "slide_duration_s",
+                                     "track",
+                                     "transition_s"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_import_deck_as_video",
+                      "description":  "Exporta slides do DeckCraft e monta capítulos com dissoluções na timeline.",
+                      "required":  [
+                                       "project_path",
+                                       "deck_path"
+                                   ],
+                      "params":  [
+                                     "add_markers",
+                                     "deck_path",
+                                     "install_mode",
+                                     "project_path",
+                                     "slide_duration_s",
+                                     "track",
+                                     "transition_s"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_vfx_roto_isolate",
+                      "description":  "Isola o sujeito em ProRes 4444 na V3. Informe pontos em pixels ou traços. dry_run consulta modelos.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "dry_run",
+                                     "entry_index",
+                                     "in_tc",
+                                     "model",
+                                     "out_tc",
+                                     "output_track",
+                                     "points",
+                                     "project_path",
+                                     "strokes",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_vfx_remove_object",
+                      "description":  "Preenche uma máscara retangular [x,y,largura,altura] ou poligonal e recompõe o vídeo.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "alpha_expansion",
+                                     "dry_run",
+                                     "entry_index",
+                                     "in_tc",
+                                     "lighting_correction",
+                                     "mask_points",
+                                     "mask_rect",
+                                     "method",
+                                     "out_tc",
+                                     "output_track",
+                                     "project_path",
+                                     "replace_clip",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_vfx_track_and_pin",
+                      "description":  "Rastreia ponto, rosto ou câmera e vincula texto, mídia ou desfoque.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "blur_region",
+                                     "callout_text",
+                                     "dry_run",
+                                     "entry_index",
+                                     "in_tc",
+                                     "mask_rect",
+                                     "mode",
+                                     "out_tc",
+                                     "output_track",
+                                     "pin_asset_path",
+                                     "point",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_vfx_warp_stabilize",
+                      "description":  "Estabiliza o trecho mantendo duração e áudio original.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "crop_mode",
+                                     "dry_run",
+                                     "entry_index",
+                                     "in_tc",
+                                     "out_tc",
+                                     "output_track",
+                                     "project_path",
+                                     "replace_clip",
+                                     "rolling_shutter",
+                                     "smoothness",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_audio_reactive_graphic",
+                      "description":  "Converte a amplitude da faixa de áudio em animação transparente na faixa de vídeo indicada.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "accent_color",
+                                     "audio_track",
+                                     "dry_run",
+                                     "entry_index",
+                                     "in_tc",
+                                     "logo_path",
+                                     "out_tc",
+                                     "output_track",
+                                     "project_path",
+                                     "style",
+                                     "title_text",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_import_aep_motion",
+                      "description":  "Importa uma composição After Effects, aplica ajustes e mantém metadados para reedição.",
+                      "required":  [
+                                       "project_path",
+                                       "aep_path"
+                                   ],
+                      "params":  [
+                                     "aep_path",
+                                     "allow_losses",
+                                     "comp_name",
+                                     "fit_mode",
+                                     "position_tc",
+                                     "project_path",
+                                     "property_overrides",
+                                     "quality",
+                                     "resolution",
+                                     "text_overrides",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_interchange_timeline",
+                      "description":  "Exporta projeto para output_path ou cria project_path de input_path OTIO ou EDL. FPS e dimensões opcionais para EDL.",
+                      "required":  [
+                                       "project_path",
+                                       "direction",
+                                       "format"
+                                   ],
+                      "params":  [
+                                     "direction",
+                                     "format",
+                                     "fps",
+                                     "height",
+                                     "input_path",
+                                     "output_path",
+                                     "project_path",
+                                     "send_to_effectcraft",
+                                     "width"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_transcribe_audio",
+                      "description":  "Transcreve mídia ou faixa A1 com motor local. dry_run lista motores e modelos. Gera SRT, JSON e legendas ASS sincronizadas por palavra.",
+                      "required":  null,
+                      "params":  [
+                                     "apply_styled_subtitles",
+                                     "detect_filler_words",
+                                     "dry_run",
+                                     "engine",
+                                     "language",
+                                     "media_path",
+                                     "model",
+                                     "output_json_path",
+                                     "output_srt_path",
+                                     "project_path",
+                                     "style_preset",
+                                     "track",
+                                     "word_timestamps"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_sync_multicam_audio",
+                      "description":  "Alinha câmeras por correlação de áudio com arquivo ou faixa A1. Offset positivo atrasa a câmera. Informe destinos vazios por mídia ou deixe criar faixas.",
+                      "required":  "media_paths",
+                      "params":  [
+                                     "analysis_window_s",
+                                     "apply_to_project",
+                                     "audio_tracks",
+                                     "max_offset_s",
+                                     "media_paths",
+                                     "project_path",
+                                     "reference_media_path",
+                                     "reference_track",
+                                     "video_tracks"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_manage_sequences",
+                      "description":  "Lista, cria, aninha, expande ou exclui sequências. create copia a seleção da faixa de origem. Índices começam em zero e incluem lacunas. nest insere na posição indicada.",
+                      "required":  [
+                                       "project_path",
+                                       "action"
+                                   ],
+                      "params":  [
+                                     "action",
+                                     "audio_tracks",
+                                     "entry_index",
+                                     "entry_indices",
+                                     "force",
+                                     "from_track",
+                                     "in_tc",
+                                     "name",
+                                     "out_tc",
+                                     "position_tc",
+                                     "project_path",
+                                     "sequence_id",
+                                     "target_track",
+                                     "video_tracks"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_batch_export",
+                      "description":  "Renderiza vídeos, áudio, miniaturas e arquivos editoriais com validação e relatório por entrega. filename deve ser um nome simples.",
+                      "required":  [
+                                       "project_path",
+                                       "output_dir",
+                                       "deliverables"
+                                   ],
+                      "params":  [
+                                     "base_name",
+                                     "deliverables",
+                                     "hw_accel",
+                                     "output_dir",
+                                     "project_path",
+                                     "stop_on_error",
+                                     "validate_first"
+                                 ]
+                  }
+              ],
+    "templates":  [
+                      {
+                          "id":  "lower_third_modern",
+                          "file":  "lower_third_modern.ecproj",
+                          "format":  "ecproj",
+                          "category":  "lower_third",
+                          "description":  "Tarja inferior moderna (lower third) no canto inferior esquerdo com barra lateral luminosa, animação slide/fade com easing Bezier e suporte a Responsive Design Time.",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  4.0,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  true,
+                          "editable_layers":  [
+                                                  "Title",
+                                                  "Subtitle"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "Title",
+                                                         "type":  "text",
+                                                         "default":  "NOME DO APRESENTADOR"
+                                                     },
+                                                     {
+                                                         "name":  "Subtitle",
+                                                         "type":  "text",
+                                                         "default":  "Diretor Criativo · Kdenlive + EffectCraft"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "cinematic_whoosh"
+                                              ],
+                          "tags":  [
+                                       "lower_third",
+                                       "apresentador",
+                                       "entrevista",
+                                       "youtube",
+                                       "broadcast",
+                                       "tarja"
+                                   ]
+                      },
+                      {
+                          "id":  "title_kinetic_hero",
+                          "file":  "title_kinetic_hero.ecproj",
+                          "format":  "ecproj",
+                          "category":  "title",
+                          "description":  "Título cinético centralizado de alto impacto com linha de destaque animada, placa escura translúcida e entrada escalonada suave com curvas Bezier.",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  3.5,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  true,
+                          "editable_layers":  [
+                                                  "Title",
+                                                  "Subtitle"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "Title",
+                                                         "type":  "text",
+                                                         "default":  "CAPÍTULO 01"
+                                                     },
+                                                     {
+                                                         "name":  "Subtitle",
+                                                         "type":  "text",
+                                                         "default":  "MOTION GRAPHICS EM RUST"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "sub_impact_boom",
+                                                  "cinematic_whoosh"
+                                              ],
+                          "tags":  [
+                                       "title",
+                                       "hero",
+                                       "abertura",
+                                       "intro",
+                                       "cinematic",
+                                       "capitulo"
+                                   ]
+                      },
+                      {
+                          "id":  "callout_badge",
+                          "file":  "callout_badge.ecproj",
+                          "format":  "ecproj",
+                          "category":  "callout",
+                          "description":  "Selo de destaque (badge) compacto no canto superior direito com entrada elástica (overshoot Bezier) para especificações técnicas, status ou alertas rápidos.",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  3.0,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  true,
+                          "editable_layers":  [
+                                                  "Label",
+                                                  "Value"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "Label",
+                                                         "type":  "text",
+                                                         "default":  "DESTAQUE"
+                                                     },
+                                                     {
+                                                         "name":  "Value",
+                                                         "type":  "text",
+                                                         "default":  "60 FPS · 4K HDR"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "crystal_chime_hit"
+                                              ],
+                          "tags":  [
+                                       "callout",
+                                       "badge",
+                                       "spec",
+                                       "destaque",
+                                       "tech",
+                                       "review"
+                                   ]
+                      },
+                      {
+                          "id":  "subscribe_cta_pill",
+                          "file":  "subscribe_cta_pill.ectemplate",
+                          "format":  "ectemplate",
+                          "category":  "cta",
+                          "description":  "Pill animado de chamada para ação (YouTube Subscribe) na zona segura inferior central com ícone play, botão pulsante personalizável e sino animado com balanço.",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  4.0,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  true,
+                          "editable_layers":  [
+                                                  "ChannelName",
+                                                  "ActionText"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "ChannelName",
+                                                         "type":  "text",
+                                                         "default":  "SEU CANAL"
+                                                     },
+                                                     {
+                                                         "name":  "ActionText",
+                                                         "type":  "text",
+                                                         "default":  "INSCREVA-SE"
+                                                     },
+                                                     {
+                                                         "name":  "BrandColor",
+                                                         "type":  "color",
+                                                         "default":  "#EF4444"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "crystal_chime_hit",
+                                                  "cinematic_whoosh"
+                                              ],
+                          "tags":  [
+                                       "cta",
+                                       "subscribe",
+                                       "youtube",
+                                       "inscreva-se",
+                                       "sininho",
+                                       "pill"
+                                   ]
+                      },
+                      {
+                          "id":  "chapter_title_card",
+                          "file":  "chapter_title_card.ectemplate",
+                          "format":  "ectemplate",
+                          "category":  "chapter",
+                          "description":  "Cartão editorial de capítulo com selo numérico, barra lateral âmbar e divisor animado; ideal para sincronização automática por marcadores (kdenlive_sync_motion_graphics).",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  3.5,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  true,
+                          "editable_layers":  [
+                                                  "ChapterNumber",
+                                                  "ChapterTitle",
+                                                  "Subtitle"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "ChapterNumber",
+                                                         "type":  "text",
+                                                         "default":  "CAPÍTULO 01"
+                                                     },
+                                                     {
+                                                         "name":  "ChapterTitle",
+                                                         "type":  "text",
+                                                         "default":  "Introdução ao Fluxo"
+                                                     },
+                                                     {
+                                                         "name":  "Subtitle",
+                                                         "type":  "text",
+                                                         "default":  "Configuração rápida e visão geral do projeto"
+                                                     },
+                                                     {
+                                                         "name":  "AccentColor",
+                                                         "type":  "color",
+                                                         "default":  "#F59E0B"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "cinematic_whoosh",
+                                                  "sub_impact_boom"
+                                              ],
+                          "tags":  [
+                                       "chapter",
+                                       "capitulo",
+                                       "markers",
+                                       "curso",
+                                       "tutorial",
+                                       "documentario"
+                                   ]
+                      },
+                      {
+                          "id":  "reels_hook_headline",
+                          "file":  "reels_hook_headline.ectemplate",
+                          "format":  "ectemplate",
+                          "category":  "reels",
+                          "description":  "Gancho viral (hook headline) nativo 9:16 (1080x1920) posicionado dentro das safe zones de TikTok, Instagram Reels e YouTube Shorts, com selo superior e duas faixas de alto contraste.",
+                          "width":  1080,
+                          "height":  1920,
+                          "fps":  30,
+                          "default_duration_s":  3.0,
+                          "aspect_ratios":  [
+                                                "9:16"
+                                            ],
+                          "responsive_time":  true,
+                          "editable_layers":  [
+                                                  "BadgeText",
+                                                  "HookLine1",
+                                                  "HookLine2"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "BadgeText",
+                                                         "type":  "text",
+                                                         "default":  "DICA RÁPIDA"
+                                                     },
+                                                     {
+                                                         "name":  "HookLine1",
+                                                         "type":  "text",
+                                                         "default":  "PARE DE EDITAR"
+                                                     },
+                                                     {
+                                                         "name":  "HookLine2",
+                                                         "type":  "text",
+                                                         "default":  "DO JEITO LENTO"
+                                                     },
+                                                     {
+                                                         "name":  "AccentColor",
+                                                         "type":  "color",
+                                                         "default":  "#FACC15"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "sub_impact_boom",
+                                                  "crystal_chime_hit"
+                                              ],
+                          "tags":  [
+                                       "reels",
+                                       "shorts",
+                                       "tiktok",
+                                       "vertical",
+                                       "9:16",
+                                       "hook",
+                                       "viral"
+                                   ]
+                      },
+                      {
+                          "id":  "stinger_wipe_modern",
+                          "file":  "stinger_wipe_modern.ectemplate",
+                          "format":  "ectemplate",
+                          "category":  "stinger",
+                          "description":  "Transição stinger diagonal em 3 camadas de 1.0s com cobertura 100% opaca no frame central (t=0.5s) e transparência total em t=0.0s e t=1.0s; ideal para kdenlive_add_stinger_transition.",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  1.0,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  false,
+                          "stinger_cut_point_s":  0.5,
+                          "editable_layers":  [
+                                                  "LogoText"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "LogoText",
+                                                         "type":  "text",
+                                                         "default":  "STUDIO"
+                                                     },
+                                                     {
+                                                         "name":  "AccentColor",
+                                                         "type":  "color",
+                                                         "default":  "#06B6D4"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "cinematic_whoosh",
+                                                  "sub_impact_boom"
+                                              ],
+                          "tags":  [
+                                       "stinger",
+                                       "transition",
+                                       "wipe",
+                                       "transicao",
+                                       "corte",
+                                       "marca"
+                                   ]
+                      },
+                      {
+                          "id":  "tutorial_callout_pointer",
+                          "file":  "tutorial_callout_pointer.ectemplate",
+                          "format":  "ectemplate",
+                          "category":  "callout",
+                          "description":  "Callout de tutorial com ponto indicador pulsante, linha conectora e tecla de atalho destacada em estilo keycap ao lado do rótulo da ação.",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  3.5,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  true,
+                          "editable_layers":  [
+                                                  "Label",
+                                                  "ShortcutKey"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "Label",
+                                                         "type":  "text",
+                                                         "default":  "Dividir Clipe na Agulha"
+                                                     },
+                                                     {
+                                                         "name":  "ShortcutKey",
+                                                         "type":  "text",
+                                                         "default":  "Ctrl + K"
+                                                     },
+                                                     {
+                                                         "name":  "AccentColor",
+                                                         "type":  "color",
+                                                         "default":  "#38BDF8"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "crystal_chime_hit"
+                                              ],
+                          "tags":  [
+                                       "tutorial",
+                                       "atalho",
+                                       "shortcut",
+                                       "keycap",
+                                       "pointer",
+                                       "screencast",
+                                       "educacao"
+                                   ]
+                      },
+                      {
+                          "id":  "podcast_speaker_badge",
+                          "file":  "podcast_speaker_badge.ectemplate",
+                          "format":  "ectemplate",
+                          "category":  "podcast",
+                          "description":  "Badge elegante para identificação de host ou convidado de podcast no canto inferior esquerdo com barra vertical coral, indicador pulsante e arroba social.",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  4.5,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  true,
+                          "editable_layers":  [
+                                                  "SpeakerName",
+                                                  "Handle",
+                                                  "Role"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "SpeakerName",
+                                                         "type":  "text",
+                                                         "default":  "Marina Almeida"
+                                                     },
+                                                     {
+                                                         "name":  "Handle",
+                                                         "type":  "text",
+                                                         "default":  "@marina.almeida"
+                                                     },
+                                                     {
+                                                         "name":  "Role",
+                                                         "type":  "text",
+                                                         "default":  "CONVIDADO ESPECIAL"
+                                                     },
+                                                     {
+                                                         "name":  "AccentColor",
+                                                         "type":  "color",
+                                                         "default":  "#F43F5E"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "cinematic_whoosh"
+                                              ],
+                          "tags":  [
+                                       "podcast",
+                                       "speaker",
+                                       "convidado",
+                                       "host",
+                                       "entrevista",
+                                       "lower_third"
+                                   ]
+                      },
+                      {
+                          "id":  "stat_counter_kpi",
+                          "file":  "stat_counter_kpi.ectemplate",
+                          "format":  "ectemplate",
+                          "category":  "kpi",
+                          "description":  "Card analítico de métrica/KPI de alto impacto no quadrante superior direito com seta de crescimento, número em destaque, legenda e subtexto comparativo.",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  3.5,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  true,
+                          "editable_layers":  [
+                                                  "Value",
+                                                  "Caption",
+                                                  "Sublabel"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "Value",
+                                                         "type":  "text",
+                                                         "default":  "+248%"
+                                                     },
+                                                     {
+                                                         "name":  "Caption",
+                                                         "type":  "text",
+                                                         "default":  "RETENÇÃO DE AUDIÊNCIA"
+                                                     },
+                                                     {
+                                                         "name":  "Sublabel",
+                                                         "type":  "text",
+                                                         "default":  "Últimos 30 dias · Crescimento orgânico"
+                                                     },
+                                                     {
+                                                         "name":  "AccentColor",
+                                                         "type":  "color",
+                                                         "default":  "#10B981"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "crystal_chime_hit",
+                                                  "tension_riser"
+                                              ],
+                          "tags":  [
+                                       "kpi",
+                                       "metrica",
+                                       "estatistica",
+                                       "dados",
+                                       "analytics",
+                                       "negocios"
+                                   ]
+                      },
+                      {
+                          "id":  "quote_highlight_card",
+                          "file":  "quote_highlight_card.ectemplate",
+                          "format":  "ectemplate",
+                          "category":  "quote",
+                          "description":  "Card editorial centralizado para citações marcantes com aspas tipográficas douradas, barra vertical de destaque e assinatura do autor.",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  4.5,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  true,
+                          "editable_layers":  [
+                                                  "Quote",
+                                                  "Author"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "Quote",
+                                                         "type":  "text",
+                                                         "default":  "Design é como funciona, não apenas como parece."
+                                                     },
+                                                     {
+                                                         "name":  "Author",
+                                                         "type":  "text",
+                                                         "default":  "STEVE JOBS · REFERÊNCIA EDITORIAL"
+                                                     },
+                                                     {
+                                                         "name":  "AccentColor",
+                                                         "type":  "color",
+                                                         "default":  "#F59E0B"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "celestial_pad_d",
+                                                  "cinematic_whoosh"
+                                              ],
+                          "tags":  [
+                                       "quote",
+                                       "citacao",
+                                       "editorial",
+                                       "documentario",
+                                       "frase",
+                                       "depoimento"
+                                   ]
+                      },
+                      {
+                          "id":  "progress_bar_minimal",
+                          "file":  "progress_bar_minimal.ectemplate",
+                          "format":  "ectemplate",
+                          "category":  "ui",
+                          "description":  "Barra de progresso/retenção minimalista animada continuamente de 0% a 100% na base da tela com indicador luminoso e pílula de rótulo flutuante.",
+                          "width":  1920,
+                          "height":  1080,
+                          "fps":  30,
+                          "default_duration_s":  5.0,
+                          "aspect_ratios":  [
+                                                "16:9"
+                                            ],
+                          "responsive_time":  false,
+                          "editable_layers":  [
+                                                  "Label"
+                                              ],
+                          "essential_controls":  [
+                                                     {
+                                                         "name":  "Label",
+                                                         "type":  "text",
+                                                         "default":  "PARTE 1 · VISÃO GERAL"
+                                                     },
+                                                     {
+                                                         "name":  "BarColor",
+                                                         "type":  "color",
+                                                         "default":  "#38BDF8"
+                                                     }
+                                                 ],
+                          "recommended_sfx":  [
+                                                  "cinematic_whoosh"
+                                              ],
+                          "tags":  [
+                                       "progress",
+                                       "barra",
+                                       "retencao",
+                                       "ui",
+                                       "hud",
+                                       "tutorial",
+                                       "tempo"
+                                   ]
+                      }
+                  ],
+    "presets":  {
+                    "teal_and_gold":  {
+                                          "category":  "color",
+                                          "description":  "Look cinematográfico Twilight Teal \u0026 Golden Champagne (sombras frias azuladas, luzes quentes douradas).",
+                                          "filters":  [
+                                                          {
+                                                              "mlt_service":  "avfilter.colorbalance",
+                                                              "params":  {
+                                                                             "av.rs":  -0.07,
+                                                                             "av.gs":  -0.01,
+                                                                             "av.bs":  0.09,
+                                                                             "av.rm":  -0.02,
+                                                                             "av.gm":  0.01,
+                                                                             "av.bm":  0.04,
+                                                                             "av.rh":  0.1,
+                                                                             "av.gh":  0.04,
+                                                                             "av.bh":  -0.06
+                                                                         }
+                                                          },
+                                                          {
+                                                              "mlt_service":  "avfilter.eq",
+                                                              "params":  {
+                                                                             "av.contrast":  1.18,
+                                                                             "av.saturation":  1.28,
+                                                                             "av.gamma":  1.02
+                                                                         }
+                                                          }
+                                                      ]
+                                      },
+                    "cinema_contrast":  {
+                                            "category":  "color",
+                                            "description":  "Contraste e nitidez limpos de cinema sem alterar fortemente a paleta original.",
+                                            "filters":  [
+                                                            {
+                                                                "mlt_service":  "avfilter.eq",
+                                                                "params":  {
+                                                                               "av.contrast":  1.16,
+                                                                               "av.saturation":  1.14,
+                                                                               "av.gamma":  1.0
+                                                                           }
+                                                            },
+                                                            {
+                                                                "mlt_service":  "avfilter.unsharp",
+                                                                "params":  {
+                                                                               "av.lx":  5,
+                                                                               "av.ly":  5,
+                                                                               "av.la":  0.55
+                                                                           }
+                                                            }
+                                                        ]
+                                        },
+                    "moody_midnight":  {
+                                           "category":  "color",
+                                           "description":  "Atmosfera noturna profunda com azuis safira e contraste suave.",
+                                           "filters":  [
+                                                           {
+                                                               "mlt_service":  "avfilter.colorbalance",
+                                                               "params":  {
+                                                                              "av.rs":  -0.08,
+                                                                              "av.gs":  -0.02,
+                                                                              "av.bs":  0.12,
+                                                                              "av.rm":  -0.04,
+                                                                              "av.gm":  -0.01,
+                                                                              "av.bm":  0.07,
+                                                                              "av.rh":  0.03,
+                                                                              "av.gh":  0.01,
+                                                                              "av.bh":  0.02
+                                                                          }
+                                                           },
+                                                           {
+                                                               "mlt_service":  "avfilter.eq",
+                                                               "params":  {
+                                                                              "av.contrast":  1.2,
+                                                                              "av.brightness":  -0.03,
+                                                                              "av.saturation":  1.18,
+                                                                              "av.gamma":  0.96
+                                                                          }
+                                                           },
+                                                           {
+                                                               "mlt_service":  "avfilter.vignette",
+                                                               "params":  {
+                                                                              "av.angle":  0.68
+                                                                          }
+                                                           }
+                                                       ]
+                                       },
+                    "vintage_35mm":  {
+                                         "category":  "color",
+                                         "description":  "Visual analógico 35mm com tons quentes suaves, grão orgânico e vinheta leve.",
+                                         "filters":  [
+                                                         {
+                                                             "mlt_service":  "avfilter.colorbalance",
+                                                             "params":  {
+                                                                            "av.rs":  0.05,
+                                                                            "av.gs":  0.02,
+                                                                            "av.bs":  -0.04,
+                                                                            "av.rh":  0.08,
+                                                                            "av.gh":  0.04,
+                                                                            "av.bh":  -0.06
+                                                                        }
+                                                         },
+                                                         {
+                                                             "mlt_service":  "avfilter.eq",
+                                                             "params":  {
+                                                                            "av.contrast":  1.08,
+                                                                            "av.saturation":  0.9,
+                                                                            "av.gamma":  1.05
+                                                                        }
+                                                         },
+                                                         {
+                                                             "mlt_service":  "frei0r.filmgrain",
+                                                             "params":  {
+                                                                            "0":  0.16,
+                                                                            "1":  0.55,
+                                                                            "2":  0.5,
+                                                                            "3":  0.45,
+                                                                            "4":  0.0
+                                                                        }
+                                                         },
+                                                         {
+                                                             "mlt_service":  "avfilter.vignette",
+                                                             "params":  {
+                                                                            "av.angle":  0.62
+                                                                        }
+                                                         }
+                                                     ]
+                                     },
+                    "cyberpunk_neon":  {
+                                           "category":  "color",
+                                           "description":  "Estética cyberpunk vibrante com sombras ciano/azul elétrico e altas-luzes magenta.",
+                                           "filters":  [
+                                                           {
+                                                               "mlt_service":  "avfilter.colorbalance",
+                                                               "params":  {
+                                                                              "av.rs":  -0.1,
+                                                                              "av.gs":  0.02,
+                                                                              "av.bs":  0.14,
+                                                                              "av.rm":  0.02,
+                                                                              "av.gm":  -0.04,
+                                                                              "av.bm":  0.1,
+                                                                              "av.rh":  0.12,
+                                                                              "av.gh":  -0.05,
+                                                                              "av.bh":  0.08
+                                                                          }
+                                                           },
+                                                           {
+                                                               "mlt_service":  "avfilter.eq",
+                                                               "params":  {
+                                                                              "av.contrast":  1.24,
+                                                                              "av.saturation":  1.48,
+                                                                              "av.gamma":  1.02
+                                                                          }
+                                                           },
+                                                           {
+                                                               "mlt_service":  "frei0r.softglow",
+                                                               "params":  {
+                                                                              "0":  0.36,
+                                                                              "1":  0.66,
+                                                                              "2":  0.85,
+                                                                              "3":  0.0
+                                                                          }
+                                                           }
+                                                       ]
+                                       },
+                    "golden_hour":  {
+                                        "category":  "color",
+                                        "description":  "Luz dourada de pôr do sol quente e acolhedora.",
+                                        "filters":  [
+                                                        {
+                                                            "mlt_service":  "avfilter.colorbalance",
+                                                            "params":  {
+                                                                           "av.rs":  0.03,
+                                                                           "av.gs":  0.01,
+                                                                           "av.bs":  -0.05,
+                                                                           "av.rm":  0.06,
+                                                                           "av.gm":  0.02,
+                                                                           "av.bm":  -0.06,
+                                                                           "av.rh":  0.12,
+                                                                           "av.gh":  0.05,
+                                                                           "av.bh":  -0.09
+                                                                       }
+                                                        },
+                                                        {
+                                                            "mlt_service":  "avfilter.eq",
+                                                            "params":  {
+                                                                           "av.contrast":  1.12,
+                                                                           "av.saturation":  1.22,
+                                                                           "av.gamma":  1.04
+                                                                       }
+                                                        }
+                                                    ]
+                                    },
+                    "bw_noir":  {
+                                    "category":  "color",
+                                    "description":  "Preto e branco dramático de alto contraste com grão sutil.",
+                                    "filters":  [
+                                                    {
+                                                        "mlt_service":  "avfilter.eq",
+                                                        "params":  {
+                                                                       "av.saturation":  0.0,
+                                                                       "av.contrast":  1.32,
+                                                                       "av.gamma":  0.96
+                                                                   }
+                                                    },
+                                                    {
+                                                        "mlt_service":  "frei0r.filmgrain",
+                                                        "params":  {
+                                                                       "0":  0.14,
+                                                                       "1":  0.5,
+                                                                       "2":  0.5,
+                                                                       "3":  0.5,
+                                                                       "4":  0.0
+                                                                   }
+                                                    },
+                                                    {
+                                                        "mlt_service":  "avfilter.vignette",
+                                                        "params":  {
+                                                                       "av.angle":  0.72
+                                                                   }
+                                                    }
+                                                ]
+                                },
+                    "crisp_detail":  {
+                                         "category":  "enhance",
+                                         "description":  "Realce de micro-contraste e nitidez sem artefatos.",
+                                         "filters":  [
+                                                         {
+                                                             "mlt_service":  "avfilter.unsharp",
+                                                             "params":  {
+                                                                            "av.lx":  5,
+                                                                            "av.ly":  5,
+                                                                            "av.la":  0.7
+                                                                        }
+                                                         }
+                                                     ]
+                                     },
+                    "dreamy_glow":  {
+                                        "category":  "vfx",
+                                        "description":  "Halation/bloom mágico suave em luzes altas (auroras, lanternas, neons, sol).",
+                                        "filters":  [
+                                                        {
+                                                            "mlt_service":  "frei0r.softglow",
+                                                            "params":  {
+                                                                           "0":  0.4,
+                                                                           "1":  0.64,
+                                                                           "2":  0.82,
+                                                                           "3":  0.0
+                                                                       }
+                                                        }
+                                                    ]
+                                    },
+                    "rgb_glitch_hit":  {
+                                           "category":  "vfx",
+                                           "description":  "Aberração cromática / RGB split de impacto (use com in_tc/out_tc curtos de 0.15s–0.35s).",
+                                           "filters":  [
+                                                           {
+                                                               "mlt_service":  "avfilter.rgbashift",
+                                                               "params":  {
+                                                                              "av.rh":  8,
+                                                                              "av.bh":  -8,
+                                                                              "av.rv":  2,
+                                                                              "av.bv":  -2
+                                                                          }
+                                                           }
+                                                       ]
+                                       },
+                    "rgb_glitch_reverse":  {
+                                               "category":  "vfx",
+                                               "description":  "RGB split invertido para segundo impacto/corte.",
+                                               "filters":  [
+                                                               {
+                                                                   "mlt_service":  "avfilter.rgbashift",
+                                                                   "params":  {
+                                                                                  "av.rh":  -7,
+                                                                                  "av.bh":  7
+                                                                              }
+                                                               }
+                                                           ]
+                                           },
+                    "film_grain_subtle":  {
+                                              "category":  "vfx",
+                                              "description":  "Textura orgânica de grão 35mm sutil para eliminar banding em céus e gradientes.",
+                                              "filters":  [
+                                                              {
+                                                                  "mlt_service":  "frei0r.filmgrain",
+                                                                  "params":  {
+                                                                                 "0":  0.12,
+                                                                                 "1":  0.5,
+                                                                                 "2":  0.5,
+                                                                                 "3":  0.6,
+                                                                                 "4":  0.0
+                                                                             }
+                                                              }
+                                                          ]
+                                          },
+                    "vignette_soft":  {
+                                          "category":  "vfx",
+                                          "description":  "Vinheta oval atmosférica discreta destacando o centro da cena.",
+                                          "filters":  [
+                                                          {
+                                                              "mlt_service":  "avfilter.vignette",
+                                                              "params":  {
+                                                                             "av.angle":  0.68
+                                                                         }
+                                                          }
+                                                      ]
+                                      },
+                    "clean_voice_podcast":  {
+                                                "category":  "audio",
+                                                "description":  "Voz clara para YouTube/Podcast: filtro passa-alta, leve corpo, presença nos agudos e compressão suave.",
+                                                "filters":  [
+                                                                {
+                                                                    "mlt_service":  "avfilter.highpass",
+                                                                    "params":  {
+                                                                                   "av.f":  85
+                                                                               }
+                                                                },
+                                                                {
+                                                                    "mlt_service":  "avfilter.bass",
+                                                                    "params":  {
+                                                                                   "av.f":  160,
+                                                                                   "av.g":  2.5
+                                                                               }
+                                                                },
+                                                                {
+                                                                    "mlt_service":  "avfilter.treble",
+                                                                    "params":  {
+                                                                                   "av.f":  4500,
+                                                                                   "av.g":  3.0
+                                                                               }
+                                                                },
+                                                                {
+                                                                    "mlt_service":  "avfilter.acompressor",
+                                                                    "params":  {
+                                                                                   "av.threshold":  0.125,
+                                                                                   "av.ratio":  3.0,
+                                                                                   "av.attack":  10,
+                                                                                   "av.release":  120,
+                                                                                   "av.makeup":  2.0
+                                                                               }
+                                                                }
+                                                            ]
+                                            },
+                    "cinema_audio_master":  {
+                                                "category":  "audio",
+                                                "description":  "Masterização cinematográfica com graves encorpados, brilho aéreo e ganho limpo.",
+                                                "filters":  [
+                                                                {
+                                                                    "mlt_service":  "avfilter.bass",
+                                                                    "params":  {
+                                                                                   "av.f":  90,
+                                                                                   "av.g":  5.0
+                                                                               }
+                                                                },
+                                                                {
+                                                                    "mlt_service":  "avfilter.treble",
+                                                                    "params":  {
+                                                                                   "av.f":  7000,
+                                                                                   "av.g":  3.5
+                                                                               }
+                                                                },
+                                                                {
+                                                                    "mlt_service":  "avfilter.aecho",
+                                                                    "params":  {
+                                                                                   "av.in_gain":  0.85,
+                                                                                   "av.out_gain":  0.25,
+                                                                                   "av.delays":  "180|360",
+                                                                                   "av.decays":  "0.35|0.20"
+                                                                               }
+                                                                },
+                                                                {
+                                                                    "mlt_service":  "volume",
+                                                                    "params":  {
+                                                                                   "level":  3.0
+                                                                               }
+                                                                }
+                                                            ]
+                                            },
+                    "spatial_hall_reverb":  {
+                                                "category":  "audio",
+                                                "description":  "Ambiência etérea de sala/salão usando eco estéreo difuso.",
+                                                "filters":  [
+                                                                {
+                                                                    "mlt_service":  "avfilter.aecho",
+                                                                    "params":  {
+                                                                                   "av.in_gain":  0.8,
+                                                                                   "av.out_gain":  0.32,
+                                                                                   "av.delays":  "210|420",
+                                                                                   "av.decays":  "0.42|0.26"
+                                                                               }
+                                                                }
+                                                            ]
+                                            }
+                },
+    "assets":  [
+                   {
+                       "category":  "luts",
+                       "id":  "bw_cinema_noir",
+                       "file":  "bw_cinema_noir.cube"
+                   },
+                   {
+                       "category":  "luts",
+                       "id":  "clean_hdr_punch",
+                       "file":  "clean_hdr_punch.cube"
+                   },
+                   {
+                       "category":  "luts",
+                       "id":  "cyberpunk_neon",
+                       "file":  "cyberpunk_neon.cube"
+                   },
+                   {
+                       "category":  "luts",
+                       "id":  "kodak_warm_film",
+                       "file":  "kodak_warm_film.cube"
+                   },
+                   {
+                       "category":  "luts",
+                       "id":  "moonlight_fantasy",
+                       "file":  "moonlight_fantasy.cube"
+                   },
+                   {
+                       "category":  "luts",
+                       "id":  "teal_and_gold",
+                       "file":  "teal_and_gold.cube"
+                   },
+                   {
+                       "category":  "lumas",
+                       "id":  "iris_circle_soft",
+                       "file":  "iris_circle_soft.pgm"
+                   },
+                   {
+                       "category":  "lumas",
+                       "id":  "radial_burst",
+                       "file":  "radial_burst.pgm"
+                   },
+                   {
+                       "category":  "lumas",
+                       "id":  "wipe_diagonal_soft",
+                       "file":  "wipe_diagonal_soft.pgm"
+                   },
+                   {
+                       "category":  "lumas",
+                       "id":  "wipe_horizontal_soft",
+                       "file":  "wipe_horizontal_soft.pgm"
+                   },
+                   {
+                       "category":  "lumas",
+                       "id":  "wipe_vertical_soft",
+                       "file":  "wipe_vertical_soft.pgm"
+                   },
+                   {
+                       "category":  "overlays",
+                       "id":  "anamorphic_flare_cyan_gold",
+                       "file":  "anamorphic_flare_cyan_gold.mp4"
+                   },
+                   {
+                       "category":  "overlays",
+                       "id":  "celestial_stardust_bokeh",
+                       "file":  "celestial_stardust_bokeh.mp4"
+                   },
+                   {
+                       "category":  "overlays",
+                       "id":  "warm_light_leak_sweep",
+                       "file":  "warm_light_leak_sweep.mp4"
+                   },
+                   {
+                       "category":  "sfx",
+                       "id":  "celestial_pad_d",
+                       "file":  "celestial_pad_d.wav"
+                   },
+                   {
+                       "category":  "sfx",
+                       "id":  "cinematic_whoosh",
+                       "file":  "cinematic_whoosh.wav"
+                   },
+                   {
+                       "category":  "sfx",
+                       "id":  "crystal_chime_hit",
+                       "file":  "crystal_chime_hit.wav"
+                   },
+                   {
+                       "category":  "sfx",
+                       "id":  "sub_impact_boom",
+                       "file":  "sub_impact_boom.wav"
+                   },
+                   {
+                       "category":  "sfx",
+                       "id":  "tension_riser",
+                       "file":  "tension_riser.wav"
+                   }
+               ]
+}

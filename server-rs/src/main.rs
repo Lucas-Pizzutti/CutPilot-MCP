@@ -1,17 +1,22 @@
 #![recursion_limit = "256"]
 
+mod catalog;
+mod craftsuite;
 mod effectcraft;
 mod effectcraft_lifecycle;
+mod effectcraft_vfx;
 mod effects;
 mod env;
 mod error;
 mod library;
 mod media;
 mod mlt;
+mod nle_pro;
 mod phase2;
 mod phase3_features;
 mod timecode;
 mod tools;
+mod wave4;
 
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
@@ -176,7 +181,7 @@ pub fn emit_progress(progress: f64, total: Option<f64>, message: Option<&str>) {
 
 fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -216,6 +221,18 @@ fn detect_image_mime(path: &Path) -> Option<&'static str> {
 }
 
 fn tool_annotations_for(name: &str) -> Value {
+    if let Some((ro, destr, idem, ow)) = nle_pro::tool_annotation_flags(name)
+        .or_else(|| craftsuite::tool_annotation_flags(name))
+        .or_else(|| effectcraft_vfx::tool_annotation_flags(name))
+        .or_else(|| wave4::tool_annotation_flags(name))
+    {
+        return json!({
+            "readOnlyHint": ro,
+            "destructiveHint": destr,
+            "idempotentHint": idem,
+            "openWorldHint": ow
+        });
+    }
     let read_only = matches!(
         name,
         "kdenlive_check_environment"
@@ -332,6 +349,18 @@ fn mcp_resources_list() -> Value {
             "name": "Kdenlive Local & Optional External Libraries",
             "mimeType": "application/json",
             "description": "Registro de bibliotecas locais configuradas (~/.kdenlive-mcp/libraries.json), pastas nativas Kdenlive/EffectCraft, status de sandbox e provedores externos opcionais."
+        },
+        {
+            "uri": "kdenlive://craft-suite",
+            "name": "ArtCraft / CraftSuite Ecosystem Status",
+            "mimeType": "application/json",
+            "description": "Inventário ao vivo dos aplicativos open-source em Rust da família ArtCraft/storytold (EffectCraft, SoundCraft, PhotoCraft, VectorCraft, LightCraft, AniCraft, DeckCraft, DesignCraft, FigCraft, MaterialCraft, TextureCraft, FilmCraft) e gateway craft-ai-mcp."
+        },
+        {
+            "uri": "kdenlive://color-and-audio-specs",
+            "name": "Color Grading, Safe Zones & Audio Loudness Specs",
+            "mimeType": "application/json",
+            "description": "Especificações técnicas de loudness (LUFS/True Peak), safe zones (16:9 e 9:16) e receitas MLT validadas (timeremap, glaxnimate, lift_gamma_gain, afftdn, pillar_echo)."
         }
     ])
 }
@@ -406,6 +435,36 @@ fn handle_resources_read(id: &Value, params: &Value) -> Value {
         }),
         "kdenlive://libraries" => {
             let val = library::libraries_resource_json();
+            let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "contents": [{
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": text
+                    }]
+                }
+            })
+        }
+        "kdenlive://craft-suite" => {
+            let val = craftsuite::craft_suite_resource_json();
+            let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "contents": [{
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": text
+                    }]
+                }
+            })
+        }
+        "kdenlive://color-and-audio-specs" => {
+            let val = nle_pro::color_and_audio_specs_resource_json();
             let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
             json!({
                 "jsonrpc": "2.0",
@@ -527,6 +586,70 @@ fn mcp_prompts_list() -> Value {
                     "required": false
                 }
             ]
+        },
+        {
+            "name": "youtube-full-production",
+            "description": "Produção completa YouTube combinando Kdenlive + EffectCraft + SoundCraft (master de áudio) + PhotoCraft (thumbnail PSD) + capítulos.",
+            "arguments": [
+                {
+                    "name": "media_path",
+                    "description": "Caminho do vídeo principal (opcional)",
+                    "required": false
+                },
+                {
+                    "name": "style",
+                    "description": "Identidade visual/tom desejado (ex.: tech, review, documental)",
+                    "required": false
+                }
+            ]
+        },
+        {
+            "name": "slides-to-course-video",
+            "description": "Converte apresentações DeckCraft (.deckcraft/.pptx) em vídeo de aula/explicador no Kdenlive com marcadores, transições e voiceover.",
+            "arguments": [
+                {
+                    "name": "media_path",
+                    "description": "Caminho do deck (.deckcraft/.pptx) ou áudio de narração (opcional)",
+                    "required": false
+                },
+                {
+                    "name": "style",
+                    "description": "Ritmo desejado (ex.: aula, pitch, corporativo)",
+                    "required": false
+                }
+            ]
+        },
+        {
+            "name": "vfx-text-behind-subject",
+            "description": "Isola o apresentador/objeto com Roto Brush SAM2 (EffectCraft) para posicionar títulos gigantes ou motion graphics atrás do sujeito na timeline do Kdenlive.",
+            "arguments": [
+                {
+                    "name": "media_path",
+                    "description": "Caminho do vídeo de entrada (opcional)",
+                    "required": false
+                },
+                {
+                    "name": "style",
+                    "description": "Estilo da tipografia atrás do sujeito (ex.: bold, editorial, neon)",
+                    "required": false
+                }
+            ]
+        },
+        {
+            "name": "multicam-podcast",
+            "description": "Fluxo de podcast: limpeza de voz/ruído, SoundCraft round-trip, visualizador de áudio nativo, ducking e exportação de capítulos.",
+            "arguments": [
+                {
+                    "name": "media_path",
+                    "description": "Caminho do episódio principal (opcional)",
+                    "required": false
+                },
+                {
+                    "name": "style",
+                    "description": "Estilo de masterização/visual (ex.: studio, broadcast, youtube)",
+                    "required": false
+                }
+            ]
         }
     ])
 }
@@ -616,6 +739,44 @@ fn handle_prompts_get(id: &Value, params: &Value) -> Value {
                  4. Inspecione rapidamente com `kdenlive_render_effectcraft` (`preview_times_s: [0.3, 1.0, 2.0]`, `return_image: true`) e exporte com `kdenlive_export_video`."
             ),
         ),
+        "youtube-full-production" => (
+            "Produção completa YouTube com Kdenlive + EffectCraft + SoundCraft + PhotoCraft",
+            format!(
+                "Conduza uma produção completa para YouTube{media_clause}{style_clause} integrando o ecossistema ArtCraft:\n\
+                 1. Verifique ambiente e apps instalados com `kdenlive_check_environment` e `kdenlive_check_craft_suite`.\n\
+                 2. Monte a timeline preservando resolução/FPS (`kdenlive_auto_project_from_media`), limpe pausas (`kdenlive_auto_cut_silence`) e trate a voz com `kdenlive_enhance_voice` ou `kdenlive_soundcraft_roundtrip`.\n\
+                 3. Ajuste cor com `kdenlive_color_grade` validando nos scopes (`kdenlive_render_scopes`, `return_image: true`) e adicione motion graphics/stingers EffectCraft.\n\
+                 4. Gere a thumbnail em camadas com `kdenlive_create_thumbnail` (PhotoCraft, `return_image: true`), exporte capítulos (`kdenlive_export_chapters`) e renderize o master GPU (`kdenlive_export_video`)."
+            ),
+        ),
+        "slides-to-course-video" => (
+            "Conversão de apresentação DeckCraft em vídeo de curso/explicador no Kdenlive",
+            format!(
+                "Transforme a apresentação em vídeo finalizado{media_clause}{style_clause}:\n\
+                 1. Verifique `deckcraft-cli` via `kdenlive_check_craft_suite` e importe os slides com `kdenlive_import_deck_as_video` (criando clipes, transições e marcadores automáticos).\n\
+                 2. Sincronize narração/trilha com `kdenlive_enhance_voice`, `kdenlive_normalize_audio` (-16 LUFS) e `kdenlive_duck_audio`.\n\
+                 3. Opcionalmente destaque capítulos com `kdenlive_sync_motion_graphics` (`mode: \"markers\"`), valide com `kdenlive_render_contact_sheet` e exporte com `kdenlive_export_video`."
+            ),
+        ),
+        "vfx-text-behind-subject" => (
+            "Efeito viral de texto/motion graphic atrás do apresentador usando Roto Brush SAM2",
+            format!(
+                "Crie o efeito de texto atrás do sujeito{media_clause}{style_clause} combinando Kdenlive + EffectCraft VFX:\n\
+                 1. Prepare o projeto com `kdenlive_auto_project_from_media` e identifique o trecho (`in_tc`/`out_tc`).\n\
+                 2. Isole o apresentador em `V3` (ProRes 4444 RGBA) usando `kdenlive_vfx_roto_isolate`.\n\
+                 3. Posicione o título gigante ou motion graphic em `V2` (atrás de `V3` e na frente do fundo em `V1`) com `kdenlive_add_motion_graphic`.\n\
+                 4. Inspecione o recorte em `kdenlive_render_preview` (`return_image: true`) antes de exportar com `kdenlive_export_video`."
+            ),
+        ),
+        "multicam-podcast" => (
+            "Produção de podcast com voz limpa, visualizador, ducking e capítulos",
+            format!(
+                "Produza o episódio de podcast{media_clause}{style_clause}:\n\
+                 1. Crie o projeto com `kdenlive_auto_project_from_media`, remova silêncios longos (`kdenlive_auto_cut_silence`) e trate a voz com `kdenlive_enhance_voice` (`preset: \"podcast\"`) ou `kdenlive_soundcraft_roundtrip`.\n\
+                 2. Normalize para -16 LUFS (`kdenlive_normalize_audio`), aplique `kdenlive_duck_audio` na música de fundo e adicione opcionalmente `kdenlive_add_audio_visualizer`.\n\
+                 3. Exporte capítulos YouTube/Podcast (`kdenlive_export_chapters`), valide (`kdenlive_validate_project`) e renderize com `kdenlive_export_video`."
+            ),
+        ),
         _ => {
             return json!({
                 "jsonrpc": "2.0",
@@ -683,6 +844,9 @@ fn execute_tool_call(
                     | "kdenlive_render_contact_sheet"
                     | "kdenlive_generate_filmstrip"
                     | "kdenlive_render_effectcraft"
+                    | "kdenlive_render_scopes"
+                    | "kdenlive_create_thumbnail"
+                    | "kdenlive_render_vector_asset"
             );
             if is_image_tool
                 && args.get("return_image").and_then(Value::as_bool) == Some(true)
@@ -877,6 +1041,11 @@ struct ToolJob {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--dump-catalog") {
+        print!("{}", catalog::markdown());
+        return;
+    }
+
     let (tx, rx) = mpsc::channel::<ToolJob>();
     let worker = std::thread::spawn(move || {
         while let Ok(job) = rx.recv() {
@@ -1056,11 +1225,14 @@ mod tests {
         let res = handle_request(&json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list" }))
             .expect("resources/list response");
         let resources = res["result"]["resources"].as_array().expect("resources array");
-        assert_eq!(resources.len(), 5);
+        assert_eq!(resources.len(), 7);
         assert_eq!(resources[0]["uri"], json!("kdenlive://presets"));
         assert_eq!(resources[1]["uri"], json!("kdenlive://assets"));
         assert_eq!(resources[2]["uri"], json!("kdenlive://motion-catalog"));
         assert_eq!(resources[3]["uri"], json!("kdenlive://effectcraft-jsx-cookbook"));
+        assert_eq!(resources[4]["uri"], json!("kdenlive://libraries"));
+        assert_eq!(resources[5]["uri"], json!("kdenlive://craft-suite"));
+        assert_eq!(resources[6]["uri"], json!("kdenlive://color-and-audio-specs"));
 
         let res_cookbook = handle_request(&json!({
             "jsonrpc": "2.0",
@@ -1104,7 +1276,7 @@ mod tests {
         let prompts = handle_request(&json!({ "jsonrpc": "2.0", "id": 5, "method": "prompts/list" }))
             .expect("prompts/list response");
         let prompt_arr = prompts["result"]["prompts"].as_array().expect("prompts array");
-        assert_eq!(prompt_arr.len(), 6);
+        assert_eq!(prompt_arr.len(), 10);
         assert_eq!(prompt_arr[0]["name"], json!("edit-reels"));
         assert_eq!(prompt_arr[1]["name"], json!("clean-podcast"));
         assert_eq!(prompt_arr[2]["name"], json!("cinematic-grade"));

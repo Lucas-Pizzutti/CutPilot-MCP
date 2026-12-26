@@ -323,10 +323,8 @@ fn write_element(writer: &mut Writer<Cursor<Vec<u8>>>, el: &XmlElement) -> AppRe
         for child in &el.children {
             match child {
                 XmlNode::CData(c) => write_safe_cdata(writer, c.as_str())?,
-                XmlNode::Text(t) => {
-                    if !t.is_empty() {
-                        writer.write_event(Event::Text(BytesText::new(t)))?;
-                    }
+                XmlNode::Text(t) if !t.is_empty() => {
+                    writer.write_event(Event::Text(BytesText::new(t)))?;
                 }
                 _ => {}
             }
@@ -611,6 +609,7 @@ pub(crate) fn split_timewarp_resource(raw: &str) -> (Option<String>, &str) {
 }
 
 impl MltProject {
+    #[allow(clippy::too_many_arguments)]
     pub fn create_new(
         path: PathBuf,
         width: u32,
@@ -1503,6 +1502,7 @@ impl MltProject {
             .find(|e| (e.name == "producer" || e.name == "chain") && e.attr("id") == Some(id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_filter(
         &mut self,
         playlist_id: &str,
@@ -2329,10 +2329,8 @@ impl MltProject {
 
         let flat_alias: Option<String> = if let Some(n) = v_num {
             Some(format!("track_v{n}"))
-        } else if let Some(n) = a_num {
-            Some(format!("track_a{n}"))
         } else {
-            None
+            a_num.map(|n| format!("track_a{n}"))
         };
 
         // 1. Exact ID match on sub-tractor (e.g. "tractor0" -> primary playlist "playlist0") or playlist
@@ -2635,8 +2633,9 @@ impl MltProject {
             let insert_track_at = tr
                 .children
                 .iter()
-                .position(|n| matches!(n, XmlNode::Element(e) if e.name == "transition"))
-                .unwrap_or(tr.children.len());
+                .rposition(|n| matches!(n, XmlNode::Element(e) if e.name == "track"))
+                .map(|i| i + 1)
+                .unwrap_or(0);
             tr.children.insert(
                 insert_track_at,
                 XmlNode::Element(XmlElement::with_attrs(
@@ -3342,6 +3341,46 @@ mod tests {
         }
     }
 
+    fn gui_roundtrip(proj: &MltProject) -> MltProject {
+        let xml = serialize_xml(&proj.root).unwrap();
+        let restored = MltProject {
+            path: proj.path.clone(),
+            root: parse_xml(&xml).unwrap(),
+        };
+        assert_eq!(restored.inspect_json()["tracks"], proj.inspect_json()["tracks"]);
+        assert_eq!(restored.validate(None)["valid"], true);
+        restored
+    }
+
+    #[test]
+    fn gui_roundtrip_preserves_internal_tracks_filters_and_titles() {
+        let proj = gui_roundtrip(&gui_multi_tractor_fixture());
+        let again = gui_roundtrip(&proj);
+        assert_eq!(again.resolve_track_id("V1").unwrap(), "playlist2");
+        assert_eq!(again.track_tractor_index("playlist2"), Some(2));
+        assert!(again.is_internal_secondary_playlist("playlist3"));
+        assert!(again.is_track_audio("playlist0"));
+        let xml = serialize_xml(&again.root).unwrap();
+        assert!(xml.contains("<![CDATA[<kdenlivetitle"));
+        assert!(xml.contains("id=\"internal_vol\""));
+        assert_eq!(xml.matches("<transition ").count(), 3);
+        assert_eq!(again.video_duration_seconds(), 3.0);
+    }
+
+    #[test]
+    fn gui_roundtrip_preserves_edits_and_escaped_track_names() {
+        let mut proj = gui_multi_tractor_fixture();
+        let name = "Câmera & <principal>";
+        proj.set_track_state("playlist2", Some(name), None, Some(true), Some(true)).unwrap();
+        proj.remove_track("playlist4").unwrap();
+        let restored = gui_roundtrip(&proj);
+        assert_eq!(restored.resolve_track_id(name).unwrap(), "playlist2");
+        assert_eq!(restored.sub_tractors().len(), 2);
+        assert!(restored.root.find_child_with_attr("playlist", "id", "playlist5").is_none());
+        let xml = serialize_xml(&restored.root).unwrap();
+        assert_eq!(xml.matches("<transition ").count(), 2);
+    }
+
     #[test]
     fn gui_multi_tractor_resolve_and_index() {
         let proj = gui_multi_tractor_fixture();
@@ -3811,6 +3850,34 @@ mod tests {
         // kdenlive:track_name "V1" on track_v2 wins over flat_alias track_v1
         assert_eq!(proj.resolve_track_id("V1").unwrap(), "track_v2");
         assert_eq!(proj.resolve_track_id("Main").unwrap(), "track_v1");
+    }
+
+    #[test]
+    fn add_track_appends_after_all_existing_tracks_without_shifting_audio_indices() {
+        let mut proj = MltProject::create_new(PathBuf::from("multi.kdenlive"), 1920, 1080, 30, 1, 709, None, 2, 2);
+        let (v3, idx3) = proj.add_track("V3", false).unwrap();
+        let (v4, idx4) = proj.add_track("V4", false).unwrap();
+        assert_eq!(idx3, 4);
+        assert_eq!(idx4, 5);
+        assert_eq!(proj.track_tractor_index("track_v1"), Some(0));
+        assert_eq!(proj.track_tractor_index("track_v2"), Some(1));
+        assert_eq!(proj.track_tractor_index("track_a1"), Some(2));
+        assert_eq!(proj.track_tractor_index("track_a2"), Some(3));
+        assert_eq!(proj.track_tractor_index(&v3), Some(4));
+        assert_eq!(proj.track_tractor_index(&v4), Some(5));
+        let ti = proj.main_tractor_index().unwrap();
+        let XmlNode::Element(tr) = &proj.root.children[ti] else { panic!("tractor missing"); };
+        let has_blend = |b: &str| {
+            tr.child_elements().any(|e| {
+                e.name == "transition"
+                    && e.get_prop("mlt_service").as_deref() == Some("qtblend")
+                    && e.get_prop("a_track").as_deref() == Some("0")
+                    && e.get_prop("b_track").as_deref() == Some(b)
+            })
+        };
+        assert!(has_blend("1"));
+        assert!(has_blend("4"));
+        assert!(has_blend("5"));
     }
 
     #[test]

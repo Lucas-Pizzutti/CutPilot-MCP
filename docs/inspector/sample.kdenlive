@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mlt producer="main_tractor">
+  <profile width="1920" height="1080" frame_rate_num="25" frame_rate_den="1"/>
+  <playlist id="main_bin"><property name="kdenlive:docproperties.guides">[{"pos":25,"comment":"Opening"},{"pos":200,"comment":"Summit"}]</property></playlist>
+  <producer id="p1"><property name="resource">Ridge.mp4</property></producer>
+  <chain id="p2"><property name="resource">Lake.mp4</property></chain>
+  <producer id="p3"><property name="resource">Dusk.mp4</property></producer>
+  <producer id="p4"><property name="resource">Field recording.wav</property></producer>
+  <producer id="p5"><property name="resource">Alpine Light.mov</property><property name="kdenlive:ec_render_opts">{"quality":"draft","resolution":"half"}</property></producer>
+  <producer id="p6"><property name="resource">End title.mov</property><property name="kdenlive:ec_tier">master</property></producer>
+  <playlist id="titles"><property name="kdenlive:track_name">V2 · Motion</property><blank length="25"/><entry producer="p5" in="0" out="89"/><blank length="85"/><entry producer="p6" in="0" out="99"/></playlist>
+  <playlist id="footage"><entry producer="p1" in="0" out="99"/><entry producer="p2" in="0" out="99"/><entry producer="p3" in="0" out="99"/></playlist>
+  <playlist id="sound"><property name="kdenlive:track_name">A1 · Ambience</property><property name="kdenlive:audio_track">1</property><entry producer="p4" in="0" out="299"/></playlist>
+  <tractor id="video"><property name="kdenlive:track_name">V1 · Camera</property><track producer="footage"/></tractor>
+  <tractor id="main_tractor" out="299"><property name="kdenlive:projectTractor">1</property>
+    <track producer="video"/><track producer="titles"/><track producer="sound" hide="video"/>
+    <transition in="200" out="235"><property name="mlt_service">luma</property><property name="a_track">0</property><property name="b_track">1</property></transition>
+  </tractor>
+</mlt>
+

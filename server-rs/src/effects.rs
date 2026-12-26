@@ -434,7 +434,7 @@ pub fn detect_beats(media_path: &str, sensitivity: f64, min_gap_s: f64) -> AppRe
         let mut sum_sq = 0.0f64;
         let mut count = 0usize;
         let end = (idx + win * 2).min(out.stdout.len() - 1);
-        while idx + 1 <= end {
+        while idx < end {
             let sample = i16::from_le_bytes([out.stdout[idx], out.stdout[idx + 1]]) as f64 / 32768.0;
             sum_sq += sample * sample;
             count += 1;

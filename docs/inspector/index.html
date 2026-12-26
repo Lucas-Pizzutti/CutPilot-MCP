@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Timeline inspector · Kdenlive-MCP</title>
+<link rel="stylesheet" href="./style.css">
+<header><a href="../">◀ &nbsp;Kdenlive-MCP</a><span>LOCAL VIEWER &nbsp; / &nbsp; v0.12.0</span></header>
+<main>
+<h1>Timeline inspector</h1>
+<p>Explore tracks, cuts and motion graphics. Your project stays in this tab. No media files are opened.</p>
+<section id="drop">
+  <strong>Drop a .kdenlive project here</strong>
+  <input hidden type="file" id="file" accept=".kdenlive,.mlt,.xml">
+  <button id="open">Open project</button><button id="example">Load sample</button>
+</section>
+<p role="alert" id="error"></p>
+<section id="workspace" hidden>
+  <h2 id="name"></h2>
+  <div class="bar"><output id="stats"></output>
+    <label>Zoom <input type="range" id="zoom" min="1" max="20" value="1" step=".5"></label>
+    <button id="fit">Fit</button>
+  </div>
+  <div id="frame" tabindex="0" aria-label="Scrollable timeline"><div id="timeline"></div></div>
+  <div id="details" aria-live="polite"></div>
+  <details open><summary id="validation"></summary><ul id="warnings"></ul></details>
+</section>
+</main>
+<script type="module" src="./app.js"></script>
+</html>
+

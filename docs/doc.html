@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Documentation · Kdenlive-MCP</title>
+<link rel="stylesheet" href="./styles.css">
+<style>
+.doc-wrap{width:min(920px,91%);margin:auto;padding:36px 0 72px}
+.doc-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:28px}
+.doc-bar a.pill{padding:8px 13px;border-radius:7px;background:var(--panel);border:1px solid var(--edge);color:#c8d0dc;font:13px var(--mono)}
+.doc-bar a.pill[aria-current=page]{background:#173330;color:var(--mint);border-color:#437c72}
+.doc-bar a.raw{margin-left:auto;font:12px var(--mono);color:var(--muted)}
+.doc-search{margin-bottom:24px;max-width:380px}
+article h1{font-size:clamp(30px,4vw,46px);margin:0 0 18px}
+article h2{font-size:clamp(22px,2.5vw,28px);margin:36px 0 12px;padding-top:16px;border-top:1px solid var(--edge)}
+article h3{font-size:18px;margin:24px 0 8px;color:var(--mint)}
+article p{max-width:74ch;margin:0 0 14px;color:#cfd6e0}
+article ul,article ol{color:#cfd6e0;padding-left:22px;margin:0 0 16px;max-width:74ch}
+article li{margin:4px 0}
+article code{font:13px var(--mono);background:#151b22;border:1px solid #262e38;padding:2px 6px;border-radius:4px;color:#a5f3e3}
+article .codebox{position:relative;margin:14px 0 20px}
+article pre{margin:0;padding:16px 64px 16px 16px;border:1px solid var(--edge);border-radius:8px;overflow:auto}
+article pre code{background:none;border:0;padding:0;color:#c3efea}
+article .copy-btn{position:absolute;top:10px;right:10px;padding:5px 10px;border-radius:6px;background:#1c232d;border:1px solid #35404d;color:#d7e0eb;font:12px var(--mono)}
+article .copy-btn:hover{border-color:var(--mint);color:var(--mint)}
+article table{width:100%;border-collapse:collapse;margin:14px 0 22px;font-size:14px;display:block;overflow-x:auto}
+article th,article td{text-align:left;padding:10px 12px;border:1px solid var(--edge);vertical-align:top}
+article th{background:#15191f;color:var(--mint);font:12px var(--mono);text-transform:uppercase;letter-spacing:.04em}
+article blockquote{margin:16px 0;padding:12px 16px;border-left:3px solid var(--mint);background:#131920;border-radius:0 8px 8px 0}
+article blockquote p{margin:0}
+article details{margin:10px 0 18px;padding:10px 14px;border:1px solid var(--edge);border-radius:8px;background:#12161c}
+article details summary{cursor:pointer;color:var(--mint);font:13px var(--mono)}
+article details[open] summary{margin-bottom:10px}
+.sec-hidden{display:none}
+</style>
+</head>
+<body>
+<header><nav class="wrap">
+<a class="brand" href="./"><svg viewBox="0 0 34 32" width="32" fill="currentColor" aria-hidden="true"><path d="M1 3h18v5H1zm0 10h10v5H1zm0 10h18v5H1zM14 16 33 3v26Z"/></svg>Kdenlive-MCP</a>
+<a href="./#catalog">Catalog</a><a href="./inspector/">Inspector</a><a href="./doc.html?page=clients">Setup guide</a>
+<a class="git" href="https://github.com/Lucas-Pizzutti/Kdenlive-MCP">GitHub ↗</a>
+</nav></header>
+<main class="doc-wrap">
+<div class="doc-bar">
+<a class="pill" data-page="clients" href="./doc.html?page=clients">Setup guide</a>
+<a class="pill" data-page="tools" href="./doc.html?page=tools">Tool reference</a>
+<a class="raw" id="rawLink" href="./clients.md">Raw Markdown ↗</a>
+</div>
+<label class="search doc-search" id="filterWrap" hidden><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="filter" placeholder="Filter sections…"></label>
+<article id="content"><p>Loading documentation…</p></article>
+</main>
+<footer class="wrap"><span>Kdenlive-MCP · v0.12.0</span><a href="./">Back to showcase ↑</a></footer>
+<script>
+'use strict';
+const PAGES = {
+  clients: { file: './clients.md', title: 'Setup guide · Kdenlive-MCP' },
+  tools: { file: './TOOLS.md', title: 'Tool reference · Kdenlive-MCP' }
+};
+const params = new URLSearchParams(location.search);
+const key = PAGES[params.get('page')] ? params.get('page') : 'clients';
+const spec = PAGES[key];
+document.title = spec.title;
+document.getElementById('rawLink').href = spec.file;
+for (const a of document.querySelectorAll('.pill')) {
+  if (a.dataset.page === key) a.setAttribute('aria-current', 'page');
+}
+
+const esc = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+function inline(text) {
+  const codes = [];
+  let s = text.replace(/`([^`]+)`/g, (_, c) => {
+    const i = codes.push('<code>' + esc(c) + '</code>') - 1;
+    return '\u0000CODE' + i + '\u0000';
+  });
+  s = esc(s)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
+      if (href === './TOOLS.md') href = './doc.html?page=tools';
+      else if (href === './clients.md') href = './doc.html?page=clients';
+      else if (href === './index.html') href = './';
+      const safe = /^(https?:|\.?\.?\/|#)/.test(href) ? href : '#';
+      const ext = /^https?:/.test(safe) ? ' target="_blank" rel="noopener"' : '';
+      return '<a href="' + safe + '"' + ext + '>' + label + '</a>';
+    });
+  return s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codes[i]);
+}
+
+function renderMarkdown(md) {
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^<details>\s*$/i.test(line.trim())) {
+      const inner = [];
+      let sum = 'Details';
+      i++;
+      while (i < lines.length && !/^<\/details>\s*$/i.test(lines[i].trim())) {
+        const sm = lines[i].trim().match(/^<summary>(.*)<\/summary>$/i);
+        if (sm) sum = sm[1];
+        else inner.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      out.push('<details><summary>' + inline(sum) + '</summary>' + renderMarkdown(inner.join('\n')) + '</details>');
+      continue;
+    }
+    const inlineDet = line.trim().match(/^<details>\s*<summary>(.*?)<\/summary>\s*$/i);
+    if (inlineDet) {
+      const inner = [];
+      i++;
+      while (i < lines.length && !/^<\/details>\s*$/i.test(lines[i].trim())) { inner.push(lines[i]); i++; }
+      if (i < lines.length) i++;
+      out.push('<details><summary>' + inline(inlineDet[1]) + '</summary>' + renderMarkdown(inner.join('\n')) + '</details>');
+      continue;
+    }
+    if (/^```/.test(line)) {
+      const buf = [];
+      i++;
+      while (i < lines.length && !/^```/.test(lines[i])) { buf.push(lines[i]); i++; }
+      i++;
+      out.push('<div class="codebox"><button type="button" class="copy-btn">Copy</button><pre><code>' + esc(buf.join('\n')) + '</code></pre></div>');
+      continue;
+    }
+    const h = line.match(/^(#{1,3})\s+(.*)$/);
+    if (h) {
+      const lvl = h[1].length;
+      const id = h[2].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      out.push('<h' + lvl + ' id="' + id + '">' + inline(h[2]) + '</h' + lvl + '>');
+      i++; continue;
+    }
+    if (/^\|.*\|$/.test(line) && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1])) {
+      const cells = row => row.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      const head = cells(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && /^\|.*\|$/.test(lines[i])) { rows.push(cells(lines[i])); i++; }
+      out.push('<table><thead><tr>' + head.map(c => '<th>' + inline(c) + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(r => '<tr>' + r.map(c => '<td>' + inline(c) + '</td>').join('') + '</tr>').join('') + '</tbody></table>');
+      continue;
+    }
+    if (/^>\s?/.test(line)) {
+      const buf = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) { buf.push(lines[i].replace(/^>\s?/, '')); i++; }
+      out.push('<blockquote><p>' + inline(buf.join(' ')) + '</p></blockquote>');
+      continue;
+    }
+    if (/^[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i])) { items.push('<li>' + inline(lines[i].replace(/^[-*]\s+/, '')) + '</li>'); i++; }
+      out.push('<ul>' + items.join('') + '</ul>');
+      continue;
+    }
+    if (/^\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i])) { items.push('<li>' + inline(lines[i].replace(/^\d+\.\s+/, '')) + '</li>'); i++; }
+      out.push('<ol>' + items.join('') + '</ol>');
+      continue;
+    }
+    if (!line.trim()) { i++; continue; }
+    const para = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,3}\s|```|\||>\s?|[-*]\s|\d+\.\s)/.test(lines[i])) {
+      para.push(lines[i]); i++;
+    }
+    out.push('<p>' + inline(para.join(' ')) + '</p>');
+  }
+  return out.join('\n');
+}
+
+fetch(spec.file).then(r => { if (!r.ok) throw Error(); return r.text(); }).then(md => {
+  const article = document.getElementById('content');
+  article.innerHTML = renderMarkdown(md);
+  for (const btn of article.querySelectorAll('.copy-btn')) {
+    btn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(btn.nextElementSibling.textContent);
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+      } catch { btn.textContent = 'Select text'; }
+    };
+  }
+  if (key === 'tools') {
+    const wrap = document.getElementById('filterWrap');
+    const input = document.getElementById('filter');
+    wrap.hidden = false;
+    input.placeholder = 'Filter tools, resources or prompts…';
+    const sections = [];
+    let group = null;
+    for (const node of [...article.children]) {
+      if (node.tagName === 'H3') {
+        group = { nodes: [node], text: node.textContent.toLowerCase() };
+        sections.push(group);
+      } else if (node.tagName === 'H2' || node.tagName === 'H1') {
+        group = null;
+      } else if (group) {
+        group.nodes.push(node);
+        group.text += ' ' + node.textContent.toLowerCase();
+      }
+    }
+    input.oninput = () => {
+      const q = input.value.trim().toLowerCase();
+      for (const s of sections) {
+        const hide = Boolean(q) && !s.text.includes(q);
+        for (const n of s.nodes) n.classList.toggle('sec-hidden', hide);
+      }
+    };
+  }
+}).catch(() => {
+  document.getElementById('content').innerHTML = '<p>Could not load documentation over file://. Open over HTTP or view <a href="' + spec.file + '">raw Markdown</a>.</p>';
+});
+</script>
+</body>
+</html>

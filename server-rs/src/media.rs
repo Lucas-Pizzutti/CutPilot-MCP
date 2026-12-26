@@ -1215,6 +1215,7 @@ pub fn generate_filmstrip(media_path: &str, output_path: &str, cols: u32, rows: 
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn export_video(
     project_path: &str,
     output_path: &str,

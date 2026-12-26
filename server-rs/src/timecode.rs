@@ -137,6 +137,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fractional_rate_roundtrip_preserves_frame_numbers() {
+        for fps in [24000.0 / 1001.0, 30000.0 / 1001.0, 60000.0 / 1001.0] {
+            for frame in [0, 1, 29, 30, 1800, 107892, 1234567] {
+                let tc = seconds_to_tc(frames_to_seconds(frame, fps));
+                assert_eq!(parse_xml_frame(&tc, fps), frame);
+                assert_eq!(parse_xml_out_exclusive_frames(&tc, fps), frame);
+            }
+        }
+    }
+
+    #[test]
+    fn inclusive_out_saturates_and_never_precedes_start() {
+        assert_eq!(parse_xml_out_exclusive_frames(" 0 ", 25.0), 1);
+        assert_eq!(parse_xml_out_exclusive_frames(&u64::MAX.to_string(), 25.0), u64::MAX);
+        assert_eq!(exclusive_end_to_inclusive_out(90, 0.1, 25.0), 90);
+        assert_eq!(parse_xml_frame("9007199254740993", 25.0), 9_007_199_254_740_993);
+    }
+
+    #[test]
+    fn invalid_rates_and_nonfinite_seconds_use_defaults() {
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(seconds_to_tc(invalid), "00:00:00.000");
+            assert_eq!(seconds_to_frames(2.0, invalid), 60);
+            assert_eq!(frames_to_seconds(60, invalid), 2.0);
+            assert_eq!(parse_time_str(" 60F ", invalid), 2.0);
+        }
+    }
+
+    #[test]
+    fn json_seconds_and_srt_boundaries() {
+        assert_eq!(parse_time_value(None, 25.0), 0.0);
+        assert_eq!(parse_time_value(Some(&Value::from(-5)), 25.0), 0.0);
+        assert_eq!(parse_time_value(Some(&Value::from("50f")), 25.0), 2.0);
+        assert_eq!(parse_time_value(Some(&Value::from("50")), 25.0), 50.0);
+        assert_eq!(seconds_to_tc(3599.9999), "01:00:00.000");
+        assert_eq!(parse_srt_tc(" 01:02:03,125 "), Some(3723.125));
+        assert_eq!(parse_srt_tc("01:02"), None);
+        assert_eq!(parse_srt_tc("00:x:01"), None);
+    }
+
+    #[test]
     fn roundtrip_tc() {
         assert_eq!(seconds_to_tc(0.0), "00:00:00.000");
         assert_eq!(seconds_to_tc(65.25), "00:01:05.250");

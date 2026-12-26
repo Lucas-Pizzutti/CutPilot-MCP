@@ -1,20 +1,28 @@
 ﻿<#
 .SYNOPSIS
-    Compila o servidor Rust (kdenlive-mcp.exe), executa testes, sincroniza o plugin instalado do Antigravity e opcionalmente configura o servidor MCP paralelo EffectCraft.
+    Compila o servidor Rust (kdenlive-mcp.exe), executa testes, sincroniza o plugin instalado do Antigravity e opcionalmente configura o EffectCraft ou a suíte ArtCraft / CraftSuite no mcp_config.json.
 .DESCRIPTION
     1. Localiza cargo.exe (PATH ou %USERPROFILE%\.cargo\bin).
     2. Valida consistência ESTRITA de versão entre server-rs/Cargo.toml e plugin.json (falha em caso de divergência).
     3. Executa `cargo test` (salvo -SkipTests) e `cargo build --release`.
     4. Atualiza `bin/kdenlive-mcp.exe` no repositório e limpa backups `.old` desbloqueados (incluindo `kdenlive-mcp.exe.old`).
-    5. Espelha `bin/`, `assets/` (incluindo `assets/motion/*.ecproj`, `*.ectemplate` e `catalog.json`), `skills/`, `plugin.json`, `README.md` e `LICENSE` para o plugin instalado
+    5. Espelha `bin/`, `assets/` (incluindo `assets/motion/*.ecproj`, `*.ectemplate` e `catalog.json`), `skills/` (incluindo subpastas modulares como `skills/kdenlive/SKILL.md`, `skills/effectcraft-vfx/SKILL.md`, etc.), `plugin.json`, `README.md` e `LICENSE` para o plugin instalado
        (removendo arquivos obsoletos deletados do repo).
-    6. Quando `-ConfigureEffectCraft` for passado, localiza `effectcraft-cli.exe`, cria backup `mcp_config.json.bak` e atualiza o `mcp_config.json` do plugin instalado em modo Dual-MCP (`kdenlive` + `effectcraft`) com roots seguros (`<RepoRoot>/edits`, `<UserProfile>/Videos`, `<Temp>` e `-ExtraWriteRoots`, bloqueando a raiz do código-fonte). Sem `-ConfigureEffectCraft`, preserva o `mcp_config.json` local do plugin.
+    6. Quando `-ConfigureEffectCraft` ou `-ConfigureCraftSuite` for passado, cria backup `mcp_config.json.bak` e atualiza o `mcp_config.json` do plugin instalado com roots seguros (`<RepoRoot>/edits`, `<UserProfile>/Videos`, `<Temp>` e `-ExtraWriteRoots`, bloqueando a raiz do código-fonte; e `--automation-read-root` incluindo `<UserProfile>`, `-ExtraReadRoots` e bibliotecas habilitadas em `~/.kdenlive-mcp/libraries.json`), preservando servidores de terceiros não relacionados.
+       - `-ConfigureEffectCraft`: modo Dual-MCP (`kdenlive` + `effectcraft`).
+       - `-ConfigureCraftSuite`: auto-detecta os CLIs da família ArtCraft / CraftSuite (filtrável por `-CraftApps`) ou registra o gateway único `craft-suite` (`craft-ai-mcp`) quando `-UseCraftGateway` é informado (com fallback limpo para apps individuais).
+       Sem nenhuma dessas flags, preserva o `mcp_config.json` local do plugin.
 #>
 [CmdletBinding()]
 param(
     [switch]$SkipTests,
     [switch]$NoSync,
     [switch]$ConfigureEffectCraft,
+    [switch]$ConfigureCraftSuite,
+    [string[]]$CraftApps = @(),
+    [switch]$UseCraftGateway,
+    [ValidateSet("auto", "installed", "portable")]
+    [string]$PreferMode = "auto",
     [string[]]$ExtraWriteRoots = @(),
     [string[]]$ExtraReadRoots = @(),
     [string]$PluginDir = (Join-Path $env:USERPROFILE ".gemini\config\plugins\kdenlive")
@@ -36,6 +44,21 @@ $RepoExe = Join-Path $RepoBinDir "kdenlive-mcp.exe"
 $CargoToml = Join-Path $ServerDir "Cargo.toml"
 $PluginJson = Join-Path $RepoRoot "plugin.json"
 
+$script:CraftSuiteCatalog = @(
+    [ordered]@{ Id = "effectcraft";   Name = "EffectCraft";   Binary = "effectcraft-cli";   EnvVar = "EFFECTCRAFT_CLI";   AppDir = "EffectCraft";   UseGpuFlag = $true  }
+    [ordered]@{ Id = "soundcraft";    Name = "SoundCraft";    Binary = "soundcraft-cli";    EnvVar = "SOUNDCRAFT_CLI";    AppDir = "SoundCraft";    UseGpuFlag = $false }
+    [ordered]@{ Id = "photocraft";    Name = "PhotoCraft";    Binary = "photocraft-cli";    EnvVar = "PHOTOCRAFT_CLI";    AppDir = "PhotoCraft";    UseGpuFlag = $false }
+    [ordered]@{ Id = "vectorcraft";   Name = "VectorCraft";   Binary = "vectorcraft-cli";   EnvVar = "VECTORCRAFT_CLI";   AppDir = "VectorCraft";   UseGpuFlag = $false }
+    [ordered]@{ Id = "lightcraft";    Name = "LightCraft";    Binary = "lightcraft-cli";    EnvVar = "LIGHTCRAFT_CLI";    AppDir = "LightCraft";    UseGpuFlag = $false }
+    [ordered]@{ Id = "anicraft";      Name = "AniCraft";      Binary = "anicraft-cli";      EnvVar = "ANICRAFT_CLI";      AppDir = "AniCraft";      UseGpuFlag = $false }
+    [ordered]@{ Id = "deckcraft";     Name = "DeckCraft";     Binary = "deckcraft-cli";     EnvVar = "DECKCRAFT_CLI";     AppDir = "DeckCraft";     UseGpuFlag = $false }
+    [ordered]@{ Id = "designcraft";   Name = "DesignCraft";   Binary = "designcraft-cli";   EnvVar = "DESIGNCRAFT_CLI";   AppDir = "DesignCraft";   UseGpuFlag = $false }
+    [ordered]@{ Id = "figcraft";      Name = "FigCraft";      Binary = "figcraft-cli";      EnvVar = "FIGCRAFT_CLI";      AppDir = "FigCraft";      UseGpuFlag = $false }
+    [ordered]@{ Id = "materialcraft"; Name = "MaterialCraft"; Binary = "materialcraft-cli"; EnvVar = "MATERIALCRAFT_CLI"; AppDir = "MaterialCraft"; UseGpuFlag = $false }
+    [ordered]@{ Id = "texturecraft";  Name = "TextureCraft";  Binary = "texturecraft-cli";  EnvVar = "TEXTURECRAFT_CLI";  AppDir = "TextureCraft";  UseGpuFlag = $false }
+    [ordered]@{ Id = "filmcraft";     Name = "FilmCraft";     Binary = "filmcraft-cli";     EnvVar = "FILMCRAFT_CLI";     AppDir = "FilmCraft";     UseGpuFlag = $false }
+)
+
 function Resolve-Cargo {
     $cmd = Get-Command cargo -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
@@ -54,69 +77,185 @@ function ConvertTo-SlashPath {
     return $slashed
 }
 
-function Resolve-EffectCraftCli {
-    $checked = [System.Collections.Generic.List[string]]::new()
+function Resolve-CraftCli {
+    param(
+        [Parameter(Mandatory)]$AppSpec,
+        [switch]$Required
+    )
 
-    if ($env:EFFECTCRAFT_CLI) {
-        $checked.Add("EFFECTCRAFT_CLI=$($env:EFFECTCRAFT_CLI)")
-        if (Test-Path -Path $env:EFFECTCRAFT_CLI -PathType Leaf) {
-            return (Resolve-Path $env:EFFECTCRAFT_CLI).Path
+    $checked = [System.Collections.Generic.List[string]]::new()
+    $binExe = "$($AppSpec.Binary).exe"
+    $envVal = [Environment]::GetEnvironmentVariable($AppSpec.EnvVar)
+
+    if (-not [string]::IsNullOrWhiteSpace($envVal)) {
+        $checked.Add("$($AppSpec.EnvVar)=$envVal")
+        if (Test-Path -Path $envVal -PathType Leaf) {
+            return (Resolve-Path $envVal).Path
         }
     }
 
-    foreach ($cmdName in @("effectcraft-cli.exe", "effectcraft-cli")) {
+    foreach ($cmdName in @($binExe, $AppSpec.Binary)) {
         $cmd = Get-Command $cmdName -ErrorAction SilentlyContinue
         if ($cmd -and $cmd.Source -and (Test-Path -Path $cmd.Source -PathType Leaf)) {
             return (Resolve-Path $cmd.Source).Path
         }
     }
-    $checked.Add("PATH (effectcraft-cli.exe)")
+    $checked.Add("PATH ($binExe)")
 
-    $candidates = @()
-    if ($env:LOCALAPPDATA) {
-        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\ArtCraft\EffectCraft\effectcraft-cli.exe")
-        $candidates += (Join-Path $env:LOCALAPPDATA "EffectCraft\effectcraft-cli.exe")
+    $installedCandidates = [System.Collections.Generic.List[string]]::new()
+    $portableCandidates = [System.Collections.Generic.List[string]]::new()
+    if ($env:KDENLIVE_CRAFTSUITE_PORTABLE_DIR) {
+        $portableCandidates.Add((Join-Path $env:KDENLIVE_CRAFTSUITE_PORTABLE_DIR "$($AppSpec.AppDir)\$binExe"))
     }
-    $candidates += "C:\Program Files\ArtCraft\EffectCraft\effectcraft-cli.exe"
+    if ($env:LOCALAPPDATA) {
+        $installedCandidates.Add((Join-Path $env:LOCALAPPDATA "Programs\ArtCraft\$($AppSpec.AppDir)\$binExe"))
+        $portableCandidates.Add((Join-Path $env:LOCALAPPDATA "ArtCraft-Portable\$($AppSpec.AppDir)\$binExe"))
+        $portableCandidates.Add((Join-Path $env:LOCALAPPDATA "$($AppSpec.AppDir)\$binExe"))
+    }
+    $pfDefault = "C:\Program Files\ArtCraft\$($AppSpec.AppDir)\$binExe"
+    $installedCandidates.Add($pfDefault)
     if ($env:ProgramFiles) {
-        $pfCandidate = Join-Path $env:ProgramFiles "ArtCraft\EffectCraft\effectcraft-cli.exe"
-        if ($candidates -notcontains $pfCandidate) {
-            $candidates += $pfCandidate
+        $pfCandidate = Join-Path $env:ProgramFiles "ArtCraft\$($AppSpec.AppDir)\$binExe"
+        if ($installedCandidates -notcontains $pfCandidate) {
+            $installedCandidates.Add($pfCandidate)
         }
     }
 
-    foreach ($cand in $candidates) {
+    $orderedCandidates = if ($PreferMode -eq "portable") {
+        @($portableCandidates.ToArray()) + @($installedCandidates.ToArray())
+    } else {
+        @($installedCandidates.ToArray()) + @($portableCandidates.ToArray())
+    }
+
+    foreach ($cand in $orderedCandidates) {
         $checked.Add($cand)
         if (Test-Path -Path $cand -PathType Leaf) {
             return (Resolve-Path $cand).Path
         }
     }
 
-    # Busca fallback em instalações portáteis dentro de %LOCALAPPDATA%\EffectCraft
+    # Busca fallback em instalações portáteis/subpastas
     if ($env:LOCALAPPDATA) {
-        $localEcDir = Join-Path $env:LOCALAPPDATA "EffectCraft"
-        if (Test-Path -Path $localEcDir -PathType Container) {
-            $nested = Get-ChildItem -Path $localEcDir -Filter "effectcraft-cli.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        $scanRoots = if ($PreferMode -eq "portable") {
+            @(
+                (Join-Path $env:LOCALAPPDATA "ArtCraft-Portable\$($AppSpec.AppDir)"),
+                (Join-Path $env:LOCALAPPDATA $AppSpec.AppDir),
+                (Join-Path $env:LOCALAPPDATA "Programs\ArtCraft\$($AppSpec.AppDir)")
+            )
+        } else {
+            @(
+                (Join-Path $env:LOCALAPPDATA "Programs\ArtCraft\$($AppSpec.AppDir)"),
+                (Join-Path $env:LOCALAPPDATA "ArtCraft-Portable\$($AppSpec.AppDir)"),
+                (Join-Path $env:LOCALAPPDATA $AppSpec.AppDir)
+            )
+        }
+        foreach ($portableRoot in $scanRoots) {
+            if (Test-Path -Path $portableRoot -PathType Container) {
+                $nested = Get-ChildItem -Path $portableRoot -Filter $binExe -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($nested) {
+                    return $nested.FullName
+                }
+            }
+        }
+    }
+
+    if ($Required) {
+        throw "$binExe não encontrado. Locais verificados: $($checked -join '; '). Defina `$env:$($AppSpec.EnvVar) ou instale o $($AppSpec.Name)."
+    }
+    return $null
+}
+
+function Resolve-EffectCraftCli {
+    $ecSpec = $script:CraftSuiteCatalog | Where-Object { $_.Id -eq "effectcraft" } | Select-Object -First 1
+    return (Resolve-CraftCli -AppSpec $ecSpec -Required)
+}
+
+function Resolve-CraftGatewayCli {
+    foreach ($envVarName in @("CRAFT_AI_MCP", "CRAFT_GATEWAY_CLI")) {
+        $envVal = [Environment]::GetEnvironmentVariable($envVarName)
+        if (-not [string]::IsNullOrWhiteSpace($envVal) -and (Test-Path -Path $envVal -PathType Leaf)) {
+            return (Resolve-Path $envVal).Path
+        }
+    }
+
+    foreach ($cmdName in @("craft-ai-mcp.exe", "craft-ai-mcp")) {
+        $cmd = Get-Command $cmdName -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source -and (Test-Path -Path $cmd.Source -PathType Leaf)) {
+            return (Resolve-Path $cmd.Source).Path
+        }
+    }
+
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    if ($env:LOCALAPPDATA) {
+        $candidates.Add((Join-Path $env:LOCALAPPDATA "Programs\ArtCraft\craft-ai-mcp.exe"))
+        $candidates.Add((Join-Path $env:LOCALAPPDATA "Programs\ArtCraft\Launcher\craft-ai-mcp.exe"))
+        $candidates.Add((Join-Path $env:LOCALAPPDATA "Programs\ArtCraft\Gateway\craft-ai-mcp.exe"))
+        $candidates.Add((Join-Path $env:LOCALAPPDATA "ArtCraft\craft-ai-mcp.exe"))
+        $candidates.Add((Join-Path $env:LOCALAPPDATA "craft-ai-mcp\craft-ai-mcp.exe"))
+    }
+    $candidates.Add("C:\Program Files\ArtCraft\craft-ai-mcp.exe")
+    if ($env:ProgramFiles) {
+        $pfCand = Join-Path $env:ProgramFiles "ArtCraft\craft-ai-mcp.exe"
+        if ($candidates -notcontains $pfCand) {
+            $candidates.Add($pfCand)
+        }
+    }
+    if ($env:USERPROFILE) {
+        $candidates.Add((Join-Path $env:USERPROFILE ".cargo\bin\craft-ai-mcp.exe"))
+    }
+
+    foreach ($cand in $candidates) {
+        if (Test-Path -Path $cand -PathType Leaf) {
+            return (Resolve-Path $cand).Path
+        }
+    }
+
+    if ($env:LOCALAPPDATA) {
+        $artCraftProg = Join-Path $env:LOCALAPPDATA "Programs\ArtCraft"
+        if (Test-Path -Path $artCraftProg -PathType Container) {
+            $nested = Get-ChildItem -Path $artCraftProg -Filter "craft-ai-mcp.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($nested) {
                 return $nested.FullName
             }
         }
     }
 
-    throw "effectcraft-cli.exe não encontrado. Locais verificados: $($checked -join '; '). Defina `$env:EFFECTCRAFT_CLI ou instale o EffectCraft."
+    return $null
 }
 
-function Update-PluginMcpConfig {
+function Resolve-CraftAppFilter {
+    param([string[]]$CraftApps = @())
+
+    $validIds = @($script:CraftSuiteCatalog | ForEach-Object { $_.Id })
+    $normalized = [System.Collections.Generic.List[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    if ($CraftApps) {
+        foreach ($rawItem in $CraftApps) {
+            if ([string]::IsNullOrWhiteSpace($rawItem)) { continue }
+            foreach ($piece in ($rawItem -split ',')) {
+                $clean = $piece.Trim().ToLowerInvariant()
+                if (-not $clean) { continue }
+                if ($validIds -notcontains $clean) {
+                    throw "App desconhecido em -CraftApps: '$clean'. Valores aceitos: $($validIds -join ', ')."
+                }
+                if ($seen.Add($clean)) {
+                    $normalized.Add($clean)
+                }
+            }
+        }
+    }
+
+    return @($normalized.ToArray())
+}
+
+function Resolve-AutomationRoots {
     param(
-        [Parameter(Mandatory)][string]$PluginDir,
         [Parameter(Mandatory)][string]$RepoRoot,
         [string[]]$ExtraWriteRoots = @(),
         [string[]]$ExtraReadRoots = @()
     )
 
-    $ecCli = Resolve-EffectCraftCli
-    $kdenliveExeSlash = ConvertTo-SlashPath (Join-Path $PluginDir "bin\kdenlive-mcp.exe")
-    $ecCliSlash = ConvertTo-SlashPath $ecCli
     $repoRootSlash = ConvertTo-SlashPath $RepoRoot
 
     $editsDir = Join-Path $RepoRoot "edits"
@@ -125,7 +264,6 @@ function Update-PluginMcpConfig {
     }
     $videosDir = Join-Path $env:USERPROFILE "Videos"
     $tempDir = [System.IO.Path]::GetTempPath()
-    $userProfileSlash = ConvertTo-SlashPath $env:USERPROFILE
 
     $rawWriteRoots = [System.Collections.Generic.List[string]]::new()
     $rawWriteRoots.Add($editsDir)
@@ -149,15 +287,6 @@ function Update-PluginMcpConfig {
         if ($seenWriteRoots.Add($normalized)) {
             $writeRoots.Add($normalized)
         }
-    }
-
-    $ecArgs = [System.Collections.Generic.List[string]]::new()
-    $ecArgs.Add("mcp")
-    $ecArgs.Add("--headless")
-    $ecArgs.Add("--gpu")
-    foreach ($wRoot in $writeRoots) {
-        $ecArgs.Add("--automation-write-root")
-        $ecArgs.Add($wRoot)
     }
 
     $rawReadRoots = [System.Collections.Generic.List[string]]::new()
@@ -184,15 +313,138 @@ function Update-PluginMcpConfig {
             Write-Warning "Não foi possível ler bibliotecas locais em $libsConfigPath ao configurar --automation-read-root."
         }
     }
+
     $seenReadRoots = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $readRoots = [System.Collections.Generic.List[string]]::new()
     foreach ($candidateRead in $rawReadRoots) {
         $normRead = ConvertTo-SlashPath $candidateRead
         if ($seenReadRoots.Add($normRead)) {
             $readRoots.Add($normRead)
-            $ecArgs.Add("--automation-read-root")
-            $ecArgs.Add($normRead)
         }
+    }
+
+    return [ordered]@{
+        WriteRoots = @($writeRoots.ToArray())
+        ReadRoots  = @($readRoots.ToArray())
+    }
+}
+
+function Build-CraftServerArgs {
+    param(
+        [string[]]$BaseArgs = @(),
+        [Parameter(Mandatory)][string[]]$WriteRoots,
+        [Parameter(Mandatory)][string[]]$ReadRoots
+    )
+
+    $argsList = [System.Collections.Generic.List[string]]::new()
+    if ($BaseArgs) {
+        foreach ($baseArg in $BaseArgs) {
+            $argsList.Add($baseArg)
+        }
+    }
+    foreach ($wRoot in $WriteRoots) {
+        $argsList.Add("--automation-write-root")
+        $argsList.Add($wRoot)
+    }
+    foreach ($rRoot in $ReadRoots) {
+        $argsList.Add("--automation-read-root")
+        $argsList.Add($rRoot)
+    }
+    return @($argsList.ToArray())
+}
+
+function Update-PluginMcpConfig {
+    param(
+        [Parameter(Mandatory)][string]$PluginDir,
+        [Parameter(Mandatory)][string]$RepoRoot,
+        [string[]]$ExtraWriteRoots = @(),
+        [string[]]$ExtraReadRoots = @(),
+        [switch]$ConfigureEffectCraft,
+        [switch]$ConfigureCraftSuite,
+        [string[]]$CraftApps = @(),
+        [switch]$UseCraftGateway
+    )
+
+    $kdenliveExeSlash = ConvertTo-SlashPath (Join-Path $PluginDir "bin\kdenlive-mcp.exe")
+    $roots = Resolve-AutomationRoots -RepoRoot $RepoRoot -ExtraWriteRoots $ExtraWriteRoots -ExtraReadRoots $ExtraReadRoots
+    $writeRoots = $roots.WriteRoots
+    $readRoots = $roots.ReadRoots
+
+    $managedCraftServers = [ordered]@{}
+    $managedKeysToReplace = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    [void]$managedKeysToReplace.Add("kdenlive")
+    $modeLabel = "Dual-MCP"
+
+    if ($ConfigureCraftSuite) {
+        $modeLabel = "CraftSuite"
+        [void]$managedKeysToReplace.Add("craft-suite")
+        foreach ($spec in $script:CraftSuiteCatalog) {
+            [void]$managedKeysToReplace.Add($spec.Id)
+        }
+
+        $gatewayUsed = $false
+        if ($UseCraftGateway) {
+            $gatewayCli = Resolve-CraftGatewayCli
+            if ($gatewayCli) {
+                $gatewaySlash = ConvertTo-SlashPath $gatewayCli
+                $gatewayArgs = Build-CraftServerArgs -BaseArgs @() -WriteRoots $writeRoots -ReadRoots $readRoots
+                $managedCraftServers["craft-suite"] = [ordered]@{
+                    command = $gatewaySlash
+                    args    = @($gatewayArgs)
+                }
+                $gatewayUsed = $true
+                $modeLabel = "CraftSuite Gateway"
+                Write-Host "    CraftSuite Gateway (craft-ai-mcp): $gatewaySlash" -ForegroundColor DarkGray
+            } else {
+                Write-Warning "craft-ai-mcp não encontrado (verificado CRAFT_AI_MCP, PATH, ArtCraft Launcher e Program Files). Fazendo fallback para registro individual dos apps CraftSuite detectados."
+            }
+        }
+
+        if (-not $gatewayUsed) {
+            $filterIds = Resolve-CraftAppFilter -CraftApps $CraftApps
+            $targetSpecs = if ($filterIds.Count -gt 0) {
+                @($script:CraftSuiteCatalog | Where-Object { $filterIds -contains $_.Id })
+            } else {
+                @($script:CraftSuiteCatalog)
+            }
+
+            foreach ($spec in $targetSpecs) {
+                $cliPath = Resolve-CraftCli -AppSpec $spec
+                if ($cliPath) {
+                    $cliSlash = ConvertTo-SlashPath $cliPath
+                    $baseArgs = if ($spec.UseGpuFlag) { @("mcp", "--headless", "--gpu") } else { @("mcp", "--headless") }
+                    $srvArgs = Build-CraftServerArgs -BaseArgs $baseArgs -WriteRoots $writeRoots -ReadRoots $readRoots
+                    $managedCraftServers[$spec.Id] = [ordered]@{
+                        command = $cliSlash
+                        args    = @($srvArgs)
+                    }
+                    Write-Host "    Detectado $($spec.Name) ($($spec.Id)): $cliSlash" -ForegroundColor DarkGray
+                } elseif ($filterIds.Count -gt 0) {
+                    Write-Warning "$($spec.Name) ($($spec.Binary)) solicitado via -CraftApps não foi encontrado (defina `$env:$($spec.EnvVar) ou instale o app)."
+                }
+            }
+
+            if ($ConfigureEffectCraft -and -not $managedCraftServers.Contains("effectcraft")) {
+                # Garante erro explícito compatível quando -ConfigureEffectCraft também foi solicitado
+                $null = Resolve-EffectCraftCli
+            }
+
+            if ($managedCraftServers.Count -eq 0) {
+                Write-Warning "Nenhum CLI da família ArtCraft / CraftSuite foi encontrado no sistema. mcp_config.json não foi sobrescrito."
+                return
+            }
+        }
+    } else {
+        # Modo legado 100% compatível: -ConfigureEffectCraft
+        [void]$managedKeysToReplace.Add("effectcraft")
+        $ecCli = Resolve-EffectCraftCli
+        $ecCliSlash = ConvertTo-SlashPath $ecCli
+        $ecArgs = Build-CraftServerArgs -BaseArgs @("mcp", "--headless", "--gpu") -WriteRoots $writeRoots -ReadRoots $readRoots
+        $managedCraftServers["effectcraft"] = [ordered]@{
+            command = $ecCliSlash
+            args    = @($ecArgs)
+        }
+        Write-Host "    EffectCraft CLI: $ecCliSlash" -ForegroundColor DarkGray
     }
 
     $mcpConfigPath = Join-Path $PluginDir "mcp_config.json"
@@ -205,7 +457,7 @@ function Update-PluginMcpConfig {
             $parsed = Get-Content -Path $mcpConfigPath -Raw | ConvertFrom-Json
             if ($parsed -and $parsed.mcpServers) {
                 foreach ($prop in $parsed.mcpServers.PSObject.Properties) {
-                    if ($prop.Name -ne "kdenlive" -and $prop.Name -ne "effectcraft") {
+                    if (-not $managedKeysToReplace.Contains($prop.Name)) {
                         $existingServers[$prop.Name] = $prop.Value
                     }
                 }
@@ -220,10 +472,9 @@ function Update-PluginMcpConfig {
             command = $kdenliveExeSlash
             args    = @()
         }
-        effectcraft = [ordered]@{
-            command = $ecCliSlash
-            args    = @($ecArgs.ToArray())
-        }
+    }
+    foreach ($craftKey in $managedCraftServers.Keys) {
+        $servers[$craftKey] = $managedCraftServers[$craftKey]
     }
     foreach ($extraKey in $existingServers.Keys) {
         $servers[$extraKey] = $existingServers[$extraKey]
@@ -236,8 +487,9 @@ function Update-PluginMcpConfig {
     $jsonText = ($configObj | ConvertTo-Json -Depth 10) + "`n"
     [System.IO.File]::WriteAllText($mcpConfigPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
 
-    Write-Host "    mcp_config.json Dual-MCP atualizado em: $mcpConfigPath" -ForegroundColor Green
-    Write-Host "    EffectCraft CLI: $ecCliSlash" -ForegroundColor DarkGray
+    $configuredNames = @($managedCraftServers.Keys) -join ", "
+    Write-Host "    mcp_config.json ($modeLabel) atualizado em: $mcpConfigPath" -ForegroundColor Green
+    Write-Host "    Servidores Craft configurados: $configuredNames" -ForegroundColor DarkGray
     Write-Host "    Write roots: $($writeRoots -join ', ')" -ForegroundColor DarkGray
     Write-Host "    Read roots:  $($readRoots -join ', ')" -ForegroundColor DarkGray
 }
@@ -332,8 +584,8 @@ function Sync-MirrorDirectory {
         ForEach-Object {
             $rel = $_.FullName.Substring($dstRoot.Length).TrimStart('\', '/')
             $srcCand = Join-Path $srcRoot $rel
-            if (-not (Test-Path $srcCand)) {
-                Remove-Item -Path $_.FullName -Recurse -Force
+            if (-not (Test-Path $srcCand) -and (Test-Path -LiteralPath $_.FullName)) {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force
                 Write-Host "    Removida pasta obsoleta: $rel" -ForegroundColor DarkGray
             }
         }
@@ -383,6 +635,11 @@ if ($repoLocked) {
     Write-Warning "O binário do repositório estava em uso; versão anterior movida para .old."
 }
 
+$shouldConfigureMcp = ($ConfigureEffectCraft -or $ConfigureCraftSuite)
+if ($UseCraftGateway -and -not $ConfigureCraftSuite) {
+    Write-Warning "-UseCraftGateway só tem efeito quando combinado com -ConfigureCraftSuite."
+}
+
 if (-not $NoSync) {
     if (-not (Test-Path $PluginDir)) {
         Write-Warning "Pasta do plugin instalado não encontrada em '$PluginDir'. Pulando sync."
@@ -413,9 +670,28 @@ if (-not $NoSync) {
             Write-Host "    assets/motion sincronizado: $ecprojCount .ecproj, $ectemplateCount .ectemplate, catalog.json=$hasCatalog" -ForegroundColor DarkGray
         }
 
-        if ($ConfigureEffectCraft) {
-            Write-Host "==> Configurando servidor MCP paralelo EffectCraft..." -ForegroundColor Cyan
-            Update-PluginMcpConfig -PluginDir $PluginDir -RepoRoot $RepoRoot -ExtraWriteRoots $ExtraWriteRoots -ExtraReadRoots $ExtraReadRoots
+        $dstSkillsDir = Join-Path $PluginDir "skills"
+        if (Test-Path -Path $dstSkillsDir -PathType Container) {
+            $skillFiles = @(Get-ChildItem -Path $dstSkillsDir -Filter "SKILL.md" -File -Recurse -ErrorAction SilentlyContinue)
+            $skillNames = @($skillFiles | ForEach-Object { Split-Path -Leaf $_.DirectoryName } | Sort-Object)
+            Write-Host "    skills sincronizado ($($skillFiles.Count)): $($skillNames -join ', ')" -ForegroundColor DarkGray
+        }
+
+        if ($shouldConfigureMcp) {
+            if ($ConfigureCraftSuite) {
+                Write-Host "==> Configurando servidores MCP ArtCraft / CraftSuite..." -ForegroundColor Cyan
+            } else {
+                Write-Host "==> Configurando servidor MCP paralelo EffectCraft..." -ForegroundColor Cyan
+            }
+            Update-PluginMcpConfig `
+                -PluginDir $PluginDir `
+                -RepoRoot $RepoRoot `
+                -ExtraWriteRoots $ExtraWriteRoots `
+                -ExtraReadRoots $ExtraReadRoots `
+                -ConfigureEffectCraft:$ConfigureEffectCraft `
+                -ConfigureCraftSuite:$ConfigureCraftSuite `
+                -CraftApps $CraftApps `
+                -UseCraftGateway:$UseCraftGateway
         } else {
             Write-Host "    mcp_config.json local preservado." -ForegroundColor DarkGray
         }
@@ -426,12 +702,24 @@ if (-not $NoSync) {
             Write-Host "==> Plugin sincronizado com sucesso para v$cargoVersion!" -ForegroundColor Green
         }
     }
-} elseif ($ConfigureEffectCraft) {
+} elseif ($shouldConfigureMcp) {
     if (Test-Path $PluginDir) {
-        Write-Host "==> Configurando servidor MCP paralelo EffectCraft (-NoSync ativo)..." -ForegroundColor Cyan
-        Update-PluginMcpConfig -PluginDir $PluginDir -RepoRoot $RepoRoot -ExtraWriteRoots $ExtraWriteRoots
+        if ($ConfigureCraftSuite) {
+            Write-Host "==> Configurando servidores MCP ArtCraft / CraftSuite (-NoSync ativo)..." -ForegroundColor Cyan
+        } else {
+            Write-Host "==> Configurando servidor MCP paralelo EffectCraft (-NoSync ativo)..." -ForegroundColor Cyan
+        }
+        Update-PluginMcpConfig `
+            -PluginDir $PluginDir `
+            -RepoRoot $RepoRoot `
+            -ExtraWriteRoots $ExtraWriteRoots `
+            -ExtraReadRoots $ExtraReadRoots `
+            -ConfigureEffectCraft:$ConfigureEffectCraft `
+            -ConfigureCraftSuite:$ConfigureCraftSuite `
+            -CraftApps $CraftApps `
+            -UseCraftGateway:$UseCraftGateway
     } else {
-        Write-Warning "Pasta do plugin instalado não encontrada em '$PluginDir'. Não foi possível configurar o EffectCraft."
+        Write-Warning "Pasta do plugin instalado não encontrada em '$PluginDir'. Não foi possível configurar os servidores MCP Craft."
     }
 }
 
