@@ -2,7 +2,7 @@
 
 > **v0.14.0** · Servidor MCP nativo em Rust (`kdenlive-mcp`) + Timeline Studio SEP-1865 de código aberto
 
-[English](README.md) · [Vitrine Pública](https://lucas-pizzutti.github.io/Kdenlive-MCP/) · [Inspetor Offline](https://lucas-pizzutti.github.io/Kdenlive-MCP/inspector/) · [Guia de Configuração](docs/clients.md) · [Referência (130 Ferramentas)](docs/TOOLS.md) · [Histórico de Versões](CHANGELOG.md)
+[English](README.md) · [Vitrine Pública](https://lucas-pizzutti.github.io/CutPilot-MCP/) · [Inspetor Offline](https://lucas-pizzutti.github.io/CutPilot-MCP/inspector/) · [Guia de Configuração](docs/clients.md) · [Referência (130 Ferramentas)](docs/TOOLS.md) · [Histórico de Versões](CHANGELOG.md)
 
 O **CutPilot** conecta seu assistente de IA (Antigravity, Claude Desktop, Claude Code, Cursor, VS Code, Codex CLI, Goose) diretamente ao **Kdenlive**. Descreva a edição em linguagem natural — remova silêncios, transcreva falas localmente, sincronize multicâmera, faça color grading, crie legendas estilizadas ou exporte em lote para YouTube e Reels — salvando **projetos `.kdenlive` (MLT XML) 100% padrão** que você pode abrir e refinar manualmente no Kdenlive Desktop a qualquer momento.
 
@@ -26,7 +26,7 @@ flowchart LR
 1. **Você descreve a edição** no seu cliente MCP, sem perder tempo com cortes repetitivos na mão.
 2. **O CutPilot roda 100% local** via stdio como um único binário Rust (`kdenlive-mcp`). Nenhum vídeo é enviado para a nuvem e seus arquivos originais nunca são sobrescritos.
 3. **Edição não-destrutiva e reversível:** alterações em sequência rodam de forma atômica em `kdenlive_batch_edit` (com `dry_run` e proteção contra conflito de arquivo) e snapshots automáticos (`undo` / `redo`).
-4. **Revise visualmente ou continue no Kdenlive:** navegue frames reais dentro do **Timeline Studio MCP App**, inspecione pelo [inspetor offline no navegador](https://lucas-pizzutti.github.io/Kdenlive-MCP/inspector/) ou abra o `.kdenlive` direto no Kdenlive Desktop.
+4. **Revise visualmente ou continue no Kdenlive:** navegue frames reais dentro do **Timeline Studio MCP App**, inspecione pelo [inspetor offline no navegador](https://lucas-pizzutti.github.io/CutPilot-MCP/inspector/) ou abra o `.kdenlive` direto no Kdenlive Desktop.
 
 ### Exemplo de pedido
 
@@ -67,7 +67,7 @@ Você **não precisa** de APIs pagas, Whisper ou EffectCraft para começar a edi
 | Componente | Status | Para que serve |
 | :--- | :---: | :--- |
 | **[Kdenlive](https://kdenlive.org/download/)** (`melt`, `ffmpeg`, `ffprobe`) | **Obrigatório** | Análise de mídia, prévias, renderização e edição manual no desktop. No Windows: `winget install KDE.Kdenlive`. |
-| **Binário do CutPilot (`kdenlive-mcp`)** | **Obrigatório** | Baixe nos [Releases](https://github.com/Lucas-Pizzutti/Kdenlive-MCP/releases) (Windows, Linux x86_64, macOS arm64/x86_64) ou compile do código-fonte. Mantenha `bin/` e `assets/` juntos. |
+| **Binário do CutPilot (`kdenlive-mcp`)** | **Obrigatório** | Baixe nos [Releases](https://github.com/Lucas-Pizzutti/CutPilot-MCP/releases) (Windows, Linux x86_64, macOS arm64/x86_64) ou compile do código-fonte. Mantenha `bin/` e `assets/` juntos. |
 | **Um cliente MCP** | **Obrigatório** | Antigravity, Claude Desktop, Claude Code, Cursor, VS Code, Codex CLI ou Goose. |
 | **STT Local** (`whisper.cpp` / `faster-whisper` / `whisper` / `vosk`) | Opcional | Transcrição offline, remoção de vícios de fala e legendas karaoke por palavra. |
 | **EffectCraft CLI** (`EFFECTCRAFT_CLI`) | Opcional | Renderização de motion graphics `.ecproj`/`.ectemplate` com alpha e VFX. |
@@ -95,8 +95,8 @@ O CutPilot organiza mídia em **três camadas claras**, priorizando privacidade 
 ## Começando em 3 Passos
 
 1. **Instale o Kdenlive** para ter `melt`, `ffmpeg` e `ffprobe` no sistema (Windows: `winget install KDE.Kdenlive`).
-2. **Baixe o pacote da sua plataforma** em [GitHub Releases](https://github.com/Lucas-Pizzutti/Kdenlive-MCP/releases) e extraia mantendo `bin/` e `assets/` lado a lado.
-3. **Configure o servidor no seu cliente MCP** (veja o [Guia de Configuração](docs/clients.md) ou use o gerador interativo na [vitrine pública](https://lucas-pizzutti.github.io/Kdenlive-MCP/#connect)):
+2. **Baixe o pacote da sua plataforma** em [GitHub Releases](https://github.com/Lucas-Pizzutti/CutPilot-MCP/releases) e extraia mantendo `bin/` e `assets/` lado a lado.
+3. **Configure o servidor no seu cliente MCP** (veja o [Guia de Configuração](docs/clients.md) ou use o gerador interativo na [vitrine pública](https://lucas-pizzutti.github.io/CutPilot-MCP/#connect)):
 
 ```json
 {
