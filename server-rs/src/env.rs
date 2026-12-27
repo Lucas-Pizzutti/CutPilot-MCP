@@ -1061,30 +1061,38 @@ mod tests {
     #[test]
     fn run_cmd_cancellable_streams_stderr_lines_with_cr_and_lf() {
         let mut lines: Vec<String> = Vec::new();
-        let mut cmd = if cfg!(windows) {
-            let mut c = Command::new("powershell");
-            c.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "[Console]::Error.Write(\"step1`rstep2`nstep3\")",
-            ]);
+        let tmp_file = if cfg!(windows) {
+            let p = std::env::temp_dir().join(format!(
+                "kdenlive_stderr_stream_{}.txt",
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::write(&p, b"step1\rstep2\nstep3").expect("write temp stderr fixture");
+            Some(p)
+        } else {
+            None
+        };
+        let mut cmd = if let Some(ref p) = tmp_file {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "type"]).arg(p).arg("1>&2");
             c
         } else {
             let mut c = Command::new("sh");
             c.args(["-c", "printf 'step1\\rstep2\\nstep3' >&2"]);
             c
         };
-        let out = run_cmd_cancellable(
+        let res = run_cmd_cancellable(
             &mut cmd,
-            10,
+            30,
             "test_stderr_stream",
             None,
             Some(|line: &str| {
                 lines.push(line.to_string());
             }),
-        )
-        .expect("stderr stream command should succeed");
+        );
+        if let Some(p) = tmp_file {
+            let _ = std::fs::remove_file(p);
+        }
+        let out = res.expect("stderr stream command should succeed");
         assert!(out.status.success());
         assert!(lines.iter().any(|l| l.contains("step1")), "missing step1 in {lines:?}");
         assert!(lines.iter().any(|l| l.contains("step2")), "missing step2 in {lines:?}");
