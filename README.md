@@ -1,4 +1,4 @@
-# Kdenlive-MCP · v0.12.0
+# Kdenlive-MCP · v0.14.0
 
 <!-- Demo video embed placeholder: replace this blockquote with the GitHub-hosted MP4 attachment URL on its own line. -->
 > **Demo video coming soon** · From interview footage to an editable timeline.
@@ -12,7 +12,7 @@ Edit video from an MCP client and keep refining the same project in Kdenlive. Th
 
 > Inspect interview.mp4 and create a new project matching its frame rate and resolution. Find pauses longer than two seconds. Show me the proposed cuts before changing the timeline, then render a contact sheet for review.
 
-- **110 tools, 7 resources, 10 prompts and 5 modular skills** cover media analysis, local STT transcription, multicam audio sync, nested sequences, multi-format batch export, synchronized cuts, speed ramping (`timeremap`), native Lottie (`glaxnimate`), color grading & video scopes, voice cleanup, EffectCraft VFX round-trips (Roto SAM2, Content-Aware Fill, tracking, `.aep`, OTIO/EDL/FCPXML), ArtCraft/CraftSuite companion apps (PhotoCraft, SoundCraft, VectorCraft, AniCraft, LightCraft, DeckCraft), snapshots and GPU export.
+- **130 tools, 8 resources (+ 3 resource templates), 10 prompts, 5 modular skills and a native MCP App (SEP-1865)** cover the interactive Kdenlive Timeline Studio (`ui://kdenlive/timeline.html`), `--profile`/`--toolsets` filtering, Wave 5 editorial AI (transcript/filler cutting, multicam auto-switch, J/L-cuts, color matching, beat assembly, MLT masks, Brand Kits), local STT transcription, multicam audio sync, nested sequences, multi-format batch export, synchronized cuts, speed ramping (`timeremap`), native Lottie (`glaxnimate`), color grading & video scopes, voice cleanup, EffectCraft VFX round-trips (Roto SAM2, Content-Aware Fill, tracking, `.aep`, OTIO/EDL/FCPXML), ArtCraft/CraftSuite companion apps (PhotoCraft, SoundCraft, VectorCraft, AniCraft, LightCraft, DeckCraft, FilmCraft, DesignCraft), snapshots (`undo`/`redo`), and GPU export.
 - **[12 EffectCraft templates](assets/motion/catalog.json)** support draft previews and full-quality replacements in place. Motion rendering requires EffectCraft CLI.
 - **[16 effect presets](assets/presets.json)** ship alongside 6 LUTs, 5 luma masks, 3 overlays and 5 sound effects. Search your own libraries locally. External providers are off by default.
 
@@ -20,7 +20,7 @@ Edit video from an MCP client and keep refining the same project in Kdenlive. Th
 
 1. Install [Kdenlive](https://kdenlive.org/download/). For analysis and rendering, make sure the client can find `ffprobe`, `ffmpeg` and MLT's `melt`. On Windows, try `winget install KDE.Kdenlive`.
 2. Extract a [release](https://github.com/Lucas-Pizzutti/Kdenlive-MCP/releases) for Windows or Linux x86_64, or macOS arm64 or x86_64. Keep `bin/` and `assets/` together. You can also build from source with stable Rust.
-3. [Register the executable](docs/clients.md) in your MCP client. Restart the client and ask it to call `kdenlive_check_environment`, then `kdenlive_list_assets`.
+3. [Register the executable](docs/clients.md) in your MCP client (pass `--profile creator` if you want a smaller toolset to save context tokens, or omit it for all 130 tools). Restart the client and ask it to call `kdenlive_check_environment`, then `kdenlive_list_assets`.
 
 ### Build from source
 

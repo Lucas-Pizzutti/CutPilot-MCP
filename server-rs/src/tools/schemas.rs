@@ -138,7 +138,8 @@ pub fn list_tools() -> Value {
                     "media_path": { "type": "string" },
                     "noise_db": { "type": "number", "default": -35.0 },
                     "min_duration": { "type": "number", "default": 0.5 },
-                    "padding_s": { "type": "number", "default": 0.08 }
+                    "padding_s": { "type": "number", "default": 0.08 },
+                    "micro_fade_ms": { "type": "number", "default": 0.0, "minimum": 0.0, "maximum": 500.0, "description": "Opcional: duração em milissegundos (ex.: 20) de micro-fade-in/out em cada corte de áudio para eliminar cliques/estalos." }
                 },
                 "required": ["media_path"]
             }
@@ -281,7 +282,8 @@ pub fn list_tools() -> Value {
                     "replace_track": { "type": "boolean", "default": true, "description": "Limpa clipes existentes na(s) faixa(s) antes de inserir os trechos cortados (evita duplicação após auto_project_from_media)." },
                     "noise_db": { "type": "number", "default": -35.0 },
                     "min_duration": { "type": "number", "default": 0.5 },
-                    "padding_s": { "type": "number", "default": 0.08 }
+                    "padding_s": { "type": "number", "default": 0.08 },
+                    "micro_fade_ms": { "type": "number", "default": 0.0, "minimum": 0.0, "maximum": 500.0, "description": "Opcional: duração em milissegundos (ex.: 20) de micro-fade-in/out em cada corte de áudio para eliminar cliques/estalos." }
                 },
                 "required": ["project_path", "media_path"]
             }
@@ -420,6 +422,8 @@ pub fn list_tools() -> Value {
                     "project_path": { "type": "string" },
                     "output_path": { "type": "string" },
                     "time_tc": { "oneOf": [{ "type": "number" }, { "type": "string" }], "default": 0 },
+                    "compare_raw": { "type": "boolean", "default": false, "description": "Se true, renderiza comparação dividida Antes (esquerda, sem filtros) vs. Depois (direita, com filtros/grade)." },
+                    "split_position": { "type": "number", "default": 0.5, "minimum": 0.1, "maximum": 0.9, "description": "Posição horizontal da linha divisória quando compare_raw=true (padrão: 0.5)." },
                     "return_image": { "type": "boolean", "default": false, "description": "Quando true, inclui também a imagem renderizada inline em base64 (type='image', até 4 MB) na resposta MCP." }
                 },
                 "required": ["project_path", "output_path"]
@@ -449,6 +453,7 @@ pub fn list_tools() -> Value {
                 "properties": {
                     "project_path": { "type": "string" },
                     "output_path": { "type": "string" },
+                    "soft_sub_track":{"type":"string","description":"Caminho de arquivo SRT ou ASS separado para muxing."},
                     "preset": { "type": "string", "description": "youtube_1080p, youtube_4k, reels_vertical, fast_preview, high_quality, hevc_compact, webm_vp9." },
                     "hw_accel": { "type": "string", "enum": hw_enum, "default": "auto", "description": "auto | qsv | nvenc | amf | vaapi | videotoolbox | cpu" },
                     "vcodec": { "type": "string" },
@@ -754,5 +759,184 @@ pub fn list_tools() -> Value {
     tools.extend(crate::craftsuite::tool_schemas());
     tools.extend(crate::effectcraft_vfx::tool_schemas());
     tools.extend(crate::wave4::tool_schemas());
+    tools.extend(crate::wave5::tool_schemas());
+    tools.extend(crate::wave6::schemas());
+    tools.extend(crate::phase4_utils::tool_schemas());
+    tools.extend(crate::mcp_app::tool_schemas());
     Value::Array(tools)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ToolsetFilter {
+    /// None = all toolsets enabled ("full"). Some(set) = only listed categories enabled.
+    pub enabled: Option<std::collections::HashSet<String>>,
+}
+
+impl ToolsetFilter {
+    pub fn from_profile_and_list(profile: Option<&str>, toolsets_csv: Option<&str>) -> Self {
+        if let Some(raw) = toolsets_csv.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut set = std::collections::HashSet::new();
+            for part in raw.split(',') {
+                let norm = part.trim().to_ascii_lowercase();
+                if norm == "all" || norm == "full" {
+                    return Self { enabled: None };
+                }
+                if !norm.is_empty() {
+                    set.insert(norm);
+                }
+            }
+            if !set.is_empty() {
+                return Self { enabled: Some(set) };
+            }
+        }
+        if let Some(prof) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+            let cats: Option<&[&str]> = match prof.to_ascii_lowercase().as_str() {
+                "minimal" => Some(&["core"]),
+                "creator" => Some(&["core", "audio", "color", "wave4", "wave5"]),
+                "studio" => Some(&["core", "audio", "color", "motion", "vfx", "library", "wave4", "wave5", "ui"]),
+                "full" | "all" => None,
+                _ => None,
+            };
+            if let Some(list) = cats {
+                return Self {
+                    enabled: Some(list.iter().map(|s| s.to_string()).collect()),
+                };
+            }
+        }
+        Self { enabled: None }
+    }
+
+    pub fn allows(&self, tool_name: &str) -> bool {
+        let Some(ref set) = self.enabled else {
+            return true;
+        };
+        set.contains(tool_category(tool_name))
+    }
+}
+
+pub fn tool_category(name: &str) -> &'static str {
+    if matches!(
+        name,
+        "kdenlive_inspect_effectcraft"
+            | "kdenlive_render_effectcraft"
+            | "kdenlive_add_motion_graphic"
+            | "kdenlive_list_motion_graphics"
+            | "kdenlive_update_motion_graphic"
+            | "kdenlive_clean_motion_cache"
+            | "kdenlive_add_stinger_transition"
+            | "kdenlive_sync_motion_graphics"
+            | "kdenlive_create_effectcraft_template"
+    ) {
+        return "motion";
+    }
+    if name.starts_with("kdenlive_vfx_")
+        || matches!(
+            name,
+            "kdenlive_add_audio_reactive_graphic"
+                | "kdenlive_import_aep_motion"
+                | "kdenlive_interchange_timeline"
+        )
+    {
+        return "vfx";
+    }
+    if matches!(
+        name,
+        "kdenlive_check_craft_suite"
+            | "kdenlive_create_thumbnail"
+            | "kdenlive_soundcraft_roundtrip"
+            | "kdenlive_render_vector_asset"
+            | "kdenlive_add_2d_animation"
+            | "kdenlive_develop_photo_sequence"
+            | "kdenlive_import_deck_as_video"
+            | "kdenlive_apply_film_emulation"
+            | "kdenlive_import_design_overlay"
+    ) {
+        return "craftsuite";
+    }
+    if matches!(
+        name,
+        "kdenlive_list_libraries"
+            | "kdenlive_add_library"
+            | "kdenlive_remove_library"
+            | "kdenlive_sync_library"
+            | "kdenlive_search_library"
+            | "kdenlive_stage_asset"
+            | "kdenlive_fetch_asset"
+            | "kdenlive_export_credits"
+    ) {
+        return "library";
+    }
+    if matches!(
+        name,
+        "kdenlive_transcribe_audio"
+            | "kdenlive_sync_multicam_audio"
+            | "kdenlive_manage_sequences"
+            | "kdenlive_batch_export"
+    ) {
+        return "wave4";
+    }
+    if matches!(
+        name,
+        "kdenlive_detect_highlights" | "kdenlive_suggest_broll" | "kdenlive_edit_by_transcript"
+            | "kdenlive_auto_switch_multicam"
+            | "kdenlive_add_jl_cut"
+            | "kdenlive_match_color"
+            | "kdenlive_assemble_on_beats"
+            | "kdenlive_add_mask"
+            | "kdenlive_manage_brand_kit"
+    ) {
+        return "wave5";
+    }
+    if matches!(
+        name,
+        "kdenlive_detect_silence"
+            | "kdenlive_auto_cut_silence"
+            | "kdenlive_extract_audio"
+            | "kdenlive_analyze_audio"
+            | "kdenlive_normalize_audio"
+            | "kdenlive_detect_beats"
+            | "kdenlive_duck_audio"
+            | "kdenlive_add_sfx"
+            | "kdenlive_enhance_voice"
+            | "kdenlive_add_audio_visualizer"
+    ) {
+        return "audio";
+    }
+    if matches!(
+        name,
+        "kdenlive_apply_lut"
+            | "kdenlive_color_grade"
+            | "kdenlive_render_scopes"
+            | "kdenlive_add_chroma_key"
+            | "kdenlive_censor_region"
+            | "kdenlive_stabilize_video"
+            | "kdenlive_add_overlay"
+            | "kdenlive_add_lottie_animation"
+            | "kdenlive_smart_reframe"
+    ) {
+        return "color";
+    }
+    if name.starts_with("kdenlive_ui_") || name == "kdenlive_open_timeline_ui" {
+        return "ui";
+    }
+    "core"
+}
+
+pub fn filter_tools(tools: Value, filter: &ToolsetFilter) -> Value {
+    if filter.enabled.is_none() {
+        return tools;
+    }
+    match tools {
+        Value::Array(arr) => Value::Array(
+            arr.into_iter()
+                .filter(|item| {
+                    item.get("name")
+                        .and_then(Value::as_str)
+                        .map(|n| filter.allows(n))
+                        .unwrap_or(true)
+                })
+                .collect(),
+        ),
+        other => other,
+    }
 }

@@ -232,7 +232,9 @@ fn retain(
 fn edit(p: &mut MltProject, a: &Value) -> AppResult<Value> {
     let id = video(p, a)?;
     let fps = p.fps();
-    let doc: Value = serde_json::from_slice(&fs::read(input(a, "transcript_json_path")?)?)?;
+    let raw = fs::read(input(a, "transcript_json_path")?)?;
+    let raw = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+    let doc: Value = serde_json::from_slice(raw)?;
     let mut cuts = vec![];
     let mut add = |v: &Value, s: &str, e: &str| -> AppResult<()> {
         let pair = (frames(number(v, s)?, fps), frames(number(v, e)?, fps));

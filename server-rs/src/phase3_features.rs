@@ -23,15 +23,25 @@ pub fn undo_op(args: &Value) -> AppResult<Value> {
     MltProject::restore_snapshot(project_path, snapshot_id, steps)
 }
 
+pub fn redo_op(args: &Value) -> AppResult<Value> {
+    let project_path = req_str(args, "project_path")?;
+    let snapshot_id = opt_str(args, "snapshot_id");
+    let steps = opt_usize(args, "steps", 1).max(1);
+    MltProject::redo_snapshot(project_path, snapshot_id, steps)
+}
+
 pub fn list_snapshots_op(args: &Value) -> AppResult<Value> {
     let project_path = req_str(args, "project_path")?;
     let snapshots = MltProject::list_snapshots(project_path)?;
+    let redo_snapshots = MltProject::list_redo_snapshots(project_path);
     let p = Path::new(project_path);
     Ok(json!({
         "project_path": norm_path(p),
         "history_dir": norm_path(&MltProject::history_dir(p)),
         "count": snapshots.len(),
         "snapshots": snapshots,
+        "redo_count": redo_snapshots.len(),
+        "redo_snapshots": redo_snapshots,
     }))
 }
 
@@ -313,7 +323,46 @@ fn escape_ass_text(raw: &str) -> String {
         .replace('\n', "\\N")
 }
 
-fn format_karaoke_line(raw: &str, duration_s: f64) -> String {
+fn wrap_cues(cues: &mut [SubtitleCue], args: &Value) -> AppResult<()> {
+    let limit = |k: &str| {
+        args.get(k)
+            .map_or(Some(u64::MAX), Value::as_u64)
+            .filter(|n| *n > 0)
+            .ok_or_else(|| AppError::invalid_arg(k.to_owned()))
+    };
+    let chars = limit("max_chars_per_line")? as usize;
+    let words = limit("max_words_per_line")? as usize;
+    if chars == usize::MAX && words == usize::MAX {
+        return Ok(());
+    }
+    for cue in cues {
+        let mut lines = Vec::new();
+        for line in cue.text.lines() {
+            let mut row = String::new();
+            let (mut n, mut len) = (0, 0);
+            for word in line.split_whitespace() {
+                let size = word.chars().count();
+                if n > 0 && (n >= words || len + 1 + size > chars) {
+                    lines.push(std::mem::take(&mut row));
+                    n = 0;
+                    len = 0;
+                }
+                if n > 0 {
+                    row.push(' ');
+                    len += 1;
+                }
+                row.push_str(word);
+                n += 1;
+                len += size;
+            }
+            lines.push(row);
+        }
+        cue.text = lines.join("\n");
+    }
+    Ok(())
+}
+
+fn format_karaoke_line(raw: &str, duration_s: f64, pop: f64) -> String {
     let total_cs = ((duration_s.max(0.05)) * 100.0).round() as u64;
     let lines: Vec<&str> = raw.split('\n').collect();
     let words: Vec<(usize, &str)> = lines
@@ -351,7 +400,18 @@ fn format_karaoke_line(raw: &str, duration_s: f64) -> String {
             .replace('\\', "\\\\")
             .replace('{', "\\{")
             .replace('}', "\\}");
-        out.push_str(&format!("{{\\kf{word_cs}}}{safe_w}"));
+        out.push_str(&format!("{{\\kf{word_cs}}}"));
+        if pop > 1. {
+            let end = consumed_cs * 10;
+            let start = end - word_cs * 10;
+            let peak = (start + end) / 2;
+            let scale = (pop * 100.).round() as u32;
+            out.push_str(&format!("{{\\t({start},{peak},\\fscx{scale}\\fscy{scale})\\t({peak},{end},\\fscx100\\fscy100)}}"));
+        }
+        out.push_str(&safe_w);
+        if pop > 1. {
+            out.push_str("{\\rDefault}");
+        }
     }
     out
 }
@@ -440,8 +500,12 @@ fn preset_ass_style(preset: &str, width: u32, height: u32) -> AppResult<AssStyle
     }
 }
 
-fn build_ass_document(width: u32, height: u32, style: &AssStyleConfig, cues: &[SubtitleCue]) -> String {
-    let bold_flag = if style.bold { -1 } else { 0 };
+fn build_ass_document(
+    width: u32,
+    height: u32,
+    tracks: &[(&str, &AssStyleConfig, &[SubtitleCue])],
+    pop: f64,
+) -> String {
     let mut out = String::new();
     out.push_str("[Script Info]\n");
     out.push_str("Title: Kdenlive MCP Styled Subtitles\n");
@@ -454,43 +518,45 @@ fn build_ass_document(width: u32, height: u32, style: &AssStyleConfig, cues: &[S
 
     out.push_str("[V4+ Styles]\n");
     out.push_str("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
-    out.push_str(&format!(
-        "Style: Default,{},{},{},{},{},{},{},0,0,0,100,100,0,0,{},{:.2},{:.2},{},{},{},{},1\n\n",
-        style.font_name.replace(',', " "),
-        style.font_size.max(8),
-        style.primary_color,
-        style.secondary_color,
-        style.outline_color,
-        style.back_color,
-        bold_flag,
-        style.border_style,
-        style.outline.max(0.0),
-        style.shadow.max(0.0),
-        style.alignment.clamp(1, 9),
-        style.margin_l.max(0),
-        style.margin_r.max(0),
-        style.margin_v.max(0),
-    ));
-
-    out.push_str("[Events]\n");
-    out.push_str("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
-    for cue in cues {
-        let text = if style.uppercase {
-            cue.text.to_uppercase()
-        } else {
-            cue.text.clone()
-        };
-        let rendered = if style.karaoke {
-            format_karaoke_line(&text, (cue.end_s - cue.start_s).max(0.05))
-        } else {
-            escape_ass_text(&text)
-        };
+    for &(name, style, _) in tracks {
+        let bold_flag = if style.bold { -1 } else { 0 };
         out.push_str(&format!(
-            "Dialogue: 0,{},{},Default,,0,0,0,,{}\n",
-            format_ass_ts(cue.start_s),
-            format_ass_ts(cue.end_s),
-            rendered
+            "Style: {name},{},{},{},{},{},{},{},0,0,0,100,100,0,0,{},{:.2},{:.2},{},{},{},{},1\n\n",
+            style.font_name.replace(',', " "),
+            style.font_size.max(8),
+            style.primary_color,
+            style.secondary_color,
+            style.outline_color,
+            style.back_color,
+            bold_flag,
+            style.border_style,
+            style.outline.max(0.0),
+            style.shadow.max(0.0),
+            style.alignment.clamp(1, 9),
+            style.margin_l.max(0),
+            style.margin_r.max(0),
+            style.margin_v.max(0),
         ));
+    }
+    out.push_str("[Events]\n");
+    out.push_str(
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+    );
+    for &(name, style, cues) in tracks {
+        for cue in cues {
+            let text = &cue.text;
+            let rendered = if style.karaoke {
+                format_karaoke_line(text, (cue.end_s - cue.start_s).max(0.05), pop)
+            } else {
+                escape_ass_text(text)
+            };
+            out.push_str(&format!(
+                "Dialogue: 0,{},{},{name},,0,0,0,,{}\n",
+                format_ass_ts(cue.start_s),
+                format_ass_ts(cue.end_s),
+                rendered
+            ));
+        }
     }
     out
 }
@@ -578,13 +644,18 @@ pub fn add_styled_subtitles_op(proj: &mut MltProject, args: &Value) -> AppResult
 
     // Validate track and entry_index BEFORE writing the .ass file to disk
     let track = opt_str(args, "track").unwrap_or("V1");
-    let entry_idx_opt = args.get("entry_index").and_then(Value::as_u64).map(|v| v as usize);
+    let entry_idx_opt = args
+        .get("entry_index")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
     let resolved_pl_id = proj.resolve_track_id(track)?;
     {
         let pl = proj
             .root
             .find_child_with_attr("playlist", "id", &resolved_pl_id)
-            .ok_or_else(|| AppError::not_found(format!("Playlist '{resolved_pl_id}' não encontrada.")))?;
+            .ok_or_else(|| {
+                AppError::not_found(format!("Playlist '{resolved_pl_id}' não encontrada."))
+            })?;
         if let Some(idx) = entry_idx_opt {
             let indices = pl.playlist_item_indices();
             let &raw_idx = indices.get(idx).ok_or_else(|| {
@@ -627,8 +698,89 @@ pub fn add_styled_subtitles_op(proj: &mut MltProject, args: &Value) -> AppResult
         .with_hint("Informe um caminho .ass separado."));
     }
 
-    let ass_doc = build_ass_document(width, height, &style, &cues);
+    let pop = args
+        .get("word_pop_scale")
+        .map_or(Some(1.), Value::as_f64)
+        .filter(|n| (1.0..=3.0).contains(n))
+        .ok_or_else(|| AppError::invalid_arg("word_pop_scale: 1..3"))?;
+    let mut cues = cues;
+    if style.uppercase {
+        for c in &mut cues {
+            c.text = c.text.to_uppercase();
+        }
+    }
+    wrap_cues(&mut cues, args)?;
+    let mut translation = None;
+    let secondary = opt_str(args, "secondary_srt_path");
+    if let Some(path) = secondary {
+        let mut other = parse_srt(&fs::read_to_string(path)?);
+        if other.is_empty() {
+            return Err(AppError::invalid_arg(
+                "secondary_srt_path sem legendas válidas",
+            ));
+        }
+        wrap_cues(&mut other, args)?;
+        let mut alt = preset_ass_style("cinema_clean", width, height)?;
+        alt.font_size = (style.font_size.saturating_mul(4) / 5).max(8);
+        alt.alignment = match opt_str(args, "secondary_position").unwrap_or("above") {
+            "above" => 8,
+            "below" => 2,
+            _ => return Err(AppError::invalid_arg("secondary_position")),
+        };
+        if alt.alignment == 2 && style.alignment <= 3 || alt.alignment == 8 && style.alignment >= 7
+        {
+            style.alignment = 10 - alt.alignment;
+        }
+        translation = Some((alt, other));
+    }
+    let mut tracks = vec![("Default", &style, cues.as_slice())];
+    if let Some((alt, other)) = &translation {
+        tracks.push(("Secondary", alt, other.as_slice()));
+    }
+    let ass_doc = build_ass_document(width, height, &tracks, pop);
+    if [Some(srt_raw), secondary]
+        .into_iter()
+        .flatten()
+        .any(|p| crate::media::paths_refer_to_same_file(&ass_path, Path::new(p)))
+    {
+        return Err(AppError::invalid_arg(
+            "ASS não pode substituir SRT de entrada",
+        ));
+    }
+    if let Some(dst) = opt_str(args, "srt_output_path") {
+        let path = Path::new(dst);
+        if !path
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("srt"))
+            || [Some(srt_raw), secondary]
+                .into_iter()
+                .flatten()
+                .map(Path::new)
+                .chain([&proj.path, &ass_path].map(PathBuf::as_path))
+                .any(|p| crate::media::paths_refer_to_same_file(path, p))
+        {
+            return Err(AppError::invalid_arg(
+                "srt_output_path exige .srt separado das entradas, do projeto e do ASS",
+            ));
+        }
+        let mut content = String::new();
+        for (i, cue) in cues.iter().enumerate() {
+            content.push_str(&format!(
+                "{}\n{} --> {}\n{}\n\n",
+                i + 1,
+                crate::wave4::timestamp(cue.start_s, false),
+                crate::wave4::timestamp(cue.end_s, false),
+                cue.text
+            ));
+        }
+        atomic_write_bytes(path, content.as_bytes())?;
+    }
     atomic_write_bytes(&ass_path, ass_doc.as_bytes())?;
+    if opt_bool(args, "soft_sub_track", false) {
+        return Ok(
+            json!({"status":"soft_sub_ready","ass_path":norm_path(&ass_path),"srt_path":norm_path(Path::new(opt_str(args,"srt_output_path").unwrap_or(srt_raw))),"soft_sub_track":norm_path(&ass_path),"cue_count":cues.len()}),
+        );
+    }
 
     let norm_ass = norm_path(&ass_path);
 
@@ -824,6 +976,19 @@ pub fn phase3_tool_schemas() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "kdenlive_redo",
+            "description": "Refaz uma ou mais edições desfeitas por kdenlive_undo restaurando o backup salvo em .<projeto>.kdenlive.history/.redo/ (empilhando o estado atual de volta em .history/ para permitir desfazer novamente).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "snapshot_id": { "type": "string", "description": "ID específico de redo_snapshots retornado por kdenlive_list_snapshots (opcional; se omitido, usa steps)." },
+                    "steps": { "type": "integer", "default": 1, "minimum": 1, "description": "Quantas edições refazer (padrão: 1)." }
+                },
+                "required": ["project_path"]
+            }
+        }),
+        json!({
             "name": "kdenlive_list_snapshots",
             "description": "Lista os snapshots automáticos de histórico (.kdenlive.history/) disponíveis para um projeto, ordenados do mais recente para o mais antigo.",
             "inputSchema": {
@@ -875,7 +1040,7 @@ pub fn phase3_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "kdenlive_add_styled_subtitles",
-            "description": "Converte um arquivo .srt em legendas .ass estilizadas (estilo Reels/Shorts/Cinema/Karaoke) com PlayResX/PlayResY do projeto e aplica o filtro avfilter.ass na faixa ou clipe alvo.",
+            "description": "Converte um arquivo .srt em legendas .ass estilizadas (estilo Reels/Shorts/Cinema/Karaoke) com PlayResX/PlayResY do projeto e aplica avfilter.ass ou gera faixa separada com soft_sub_track=true.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -903,6 +1068,13 @@ pub fn phase3_tool_schemas() -> Vec<Value> {
                     "margin_l": { "type": "integer" },
                     "margin_r": { "type": "integer" },
                     "uppercase": { "type": "boolean", "default": false },
+                    "srt_output_path":{"type":"string","description":"Exporta o texto primário com as quebras solicitadas em outro SRT."},
+                    "max_chars_per_line":{"type":"integer","minimum":1},
+                    "max_words_per_line":{"type":"integer","minimum":1},
+                    "word_pop_scale":{"type":"number","minimum":1,"maximum":3,"default":1},
+                    "secondary_srt_path":{"type":"string"},
+                    "secondary_position":{"type":"string","enum":["above","below"],"default":"above"},
+                    "soft_sub_track":{"type":"boolean","description":"Gera ASS separado sem aplicar filtro. Passe o caminho retornado ao exportador."},
                     "ass_output_path": { "type": "string", "description": "Caminho opcional para salvar o .ass gerado (padrão: ao lado do projeto)." }
                 },
                 "required": ["project_path", "srt_path"]
@@ -1186,10 +1358,11 @@ mod tests {
     #[test]
     fn phase3_schemas_have_seven_tools_with_strict_enums_and_oneof() {
         let schemas = phase3_tool_schemas();
-        assert_eq!(schemas.len(), 7);
+        assert_eq!(schemas.len(), 8);
         let names: Vec<&str> = schemas.iter().filter_map(|s| s["name"].as_str()).collect();
         for expected in [
             "kdenlive_undo",
+            "kdenlive_redo",
             "kdenlive_list_snapshots",
             "kdenlive_export_chapters",
             "kdenlive_add_chroma_key",

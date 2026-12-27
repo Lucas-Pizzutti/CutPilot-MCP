@@ -582,3 +582,112 @@ fn fade_transform_duck_audio_and_validator_work() {
 
     let _ = fs::remove_file(&proj_path);
 }
+
+#[test]
+fn add_clip_inserts_into_free_internal_blank_without_shifting_later_clips() {
+    let proj_path = temp_proj_path("blank_insert");
+    let dummy_media = std::env::temp_dir().join(format!(
+        "kdenlive_blank_dummy_{}.mp4",
+        Uuid::new_v4().simple()
+    ));
+    fs::write(&dummy_media, b"").unwrap();
+    let dummy_str = dummy_media.to_string_lossy().into_owned();
+
+    dispatch(
+        "kdenlive_create_project",
+        &json!({
+            "project_path": proj_path, "fps_num": 30, "fps_den": 1, "overwrite": true
+        }),
+    )
+    .unwrap();
+    let imp = dispatch(
+        "kdenlive_import_media",
+        &json!({
+            "project_path": proj_path, "media_path": dummy_str, "duration_seconds": 10.0
+        }),
+    )
+    .unwrap();
+    let pid = imp["producer_id"].as_str().unwrap().to_string();
+
+    // Place first clip on V2 starting at 5.0s (leaving a free 0..5s blank)
+    let first = dispatch(
+        "kdenlive_add_clip",
+        &json!({
+            "project_path": proj_path, "track": "V2", "producer_id": pid,
+            "in_tc": 0.0, "out_tc": 3.0, "position_tc": 5.0
+        }),
+    )
+    .unwrap();
+    assert_eq!(first["actual_start_s"], 5.0);
+    assert_eq!(first["position_adjusted"], false);
+
+    // Insert a 3.0s clip into the free 0.5..3.5s blank gap BEFORE the 5.0s clip
+    let inserted = dispatch(
+        "kdenlive_add_clip",
+        &json!({
+            "project_path": proj_path, "track": "V2", "producer_id": pid,
+            "in_tc": 0.0, "out_tc": 3.0, "position_tc": 0.5
+        }),
+    )
+    .unwrap();
+    assert_eq!(inserted["position_adjusted"], false);
+    assert_eq!(inserted["actual_start_s"], 0.5);
+    assert!(inserted.get("warning").is_none());
+
+    // Verify existing clip stayed at exact 5.0s and track duration remained 8.0s
+    let insp = dispatch(
+        "kdenlive_inspect_project",
+        &json!({ "project_path": proj_path, "track": "V2" }),
+    )
+    .unwrap();
+    let v2 = &insp["tracks"][0];
+    assert_eq!(v2["duration_s"], 8.0);
+    let clips: Vec<f64> = v2["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "entry")
+        .map(|e| e["start_s"].as_f64().unwrap())
+        .collect();
+    assert_eq!(clips, vec![0.5, 5.0]);
+
+    // Overlapping an occupied entry still falls back to appending with position_adjusted=true
+    let overlap = dispatch(
+        "kdenlive_add_clip",
+        &json!({
+            "project_path": proj_path, "track": "V2", "producer_id": pid,
+            "in_tc": 0.0, "out_tc": 2.0, "position_tc": 1.0
+        }),
+    )
+    .unwrap();
+    assert_eq!(overlap["position_adjusted"], true);
+    assert_eq!(overlap["actual_start_s"], 8.0);
+
+    let _ = fs::remove_file(&proj_path);
+    let _ = fs::remove_file(&dummy_media);
+}
+
+#[test]
+fn transcript_json_with_utf8_bom_parses_cleanly() {
+    let bom_json = std::env::temp_dir().join(format!(
+        "kdenlive_bom_transcript_{}.json",
+        Uuid::new_v4().simple()
+    ));
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(
+        br#"{"language":"pt","segments":[{"id":0,"start":0.0,"end":4.0,"text":"Cenario colorido cinematografico com transicao."}]}"#,
+    );
+    fs::write(&bom_json, bytes).unwrap();
+
+    let res = dispatch(
+        "kdenlive_suggest_broll",
+        &json!({
+            "transcript_json_path": bom_json.to_str().unwrap(),
+            "apply": false,
+            "top_n": 2
+        }),
+    )
+    .unwrap();
+    assert!(res.get("suggestions").is_some());
+    let _ = fs::remove_file(&bom_json);
+}

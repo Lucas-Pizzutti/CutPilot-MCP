@@ -1,5 +1,31 @@
 # Histórico de versões do Kdenlive-MCP
 
+## v0.14.0
+
+- 130 ferramentas. `kdenlive_detect_highlights` combina transcrição, RMS e cortes. `kdenlive_suggest_broll` permite inserir footage local em V2 sem áudio.
+- Reenquadramento com trajetória normalizada e amortecimento, legendas bilíngues, destaque animado por palavra e muxing opcional em exportações individuais e em lote.
+- Correção da seleção de sequência ativa em projetos com trator externo. Regressões com projetos 24.x, 25.x e 26.x, render real e MCP App via stdio.
+- Robustez pós-benchmark: remoção automática de UTF-8 BOM em transcrições JSON (`kdenlive_detect_highlights`, `kdenlive_suggest_broll`, `kdenlive_edit_by_transcript`), inserção em lacunas (`blank`) internas livres sem deslocar clipes posteriores (`append_clip_entry` / `kdenlive_add_title`), precedência de `output_track` em `kdenlive_add_audio_reactive_graphic` e preservação de `qtblend`/opacidade `alpha` no comparativo `compare_raw=true` de `kdenlive_render_preview`.
+
+## Novidades na v0.13.0 (MCP App Nativo SEP-1865, Onda 5 Editorial, Provedores BYOK Onda 2, `--toolsets` & Quick Wins NLE)
+
+- **Total de 128 ferramentas MCP, 8 Resources (+ 3 Resource Templates dinâmicos), 10 Prompts e 5 Skills Modulares.**
+- **MCP App Nativo (`server-rs/src/mcp_app.rs` + `ui/` → `assets/ui/timeline.html`, padrão aberto SEP-1865 / `@modelcontextprotocol/ext-apps`):**
+  - Resource `ui://kdenlive/timeline.html` (`text/html;profile=mcp-app`) embutido no binário Rust via `include_str!` (sem depender de Node no `cargo build`; build single-file via `python ui/build.py` e override dev via `KDENLIVE_APP_HTML`).
+  - `kdenlive_open_timeline_ui`: abre o **Kdenlive Timeline Studio** inline em qualquer host MCP Apps (Antigravity, Claude, Cursor, VS Code, Goose) e como painel lateral (`aux_pane`) ou sidebar tela cheia (`global`) no Antigravity.
+  - 3 ferramentas exclusivas do App (`_meta.ui.visibility = ["app"]`, zero tokens no prompt): `kdenlive_ui_render_frame` (scrubbing no `melt`, split Antes/Depois e Scopes RGB), `kdenlive_ui_quick_action` (reload, undo, redo, promover drafts → Master, mute/hide, remover clipe, fechar lacunas, abrir Kdenlive GUI) e `kdenlive_ui_list_projects`.
+  - **3 MCP Resource Templates (`resources/templates/list`):** `kdenlive://project/{path}/summary`, `kdenlive://project/{path}/markers` e `kdenlive://effect/{service}`.
+- **Onda 5 — Edição Inteligente & Brand Kits (`server-rs/src/wave5.rs` + `tests/wave5_tests.rs`, 7 ferramentas):**
+  - `kdenlive_edit_by_transcript` (corte por transcrição/filler words com sync A/V e micro-fades), `kdenlive_auto_switch_multicam` (troca automática de câmeras por VAD/RMS em Rust puro + wide shot + L-cuts), `kdenlive_add_jl_cut`, `kdenlive_match_color`, `kdenlive_assemble_on_beats`, `kdenlive_add_mask` (spotlight circular/retangular e vinheta nativos MLT) e `kdenlive_manage_brand_kit` (`~/.kdenlive-mcp/brands/<id>.json`).
+- **Quick Wins NLE, Correções & Controle de Contexto (`server-rs/src/phase4_utils.rs` + `mlt.rs` + `tools/`):**
+  - **Correção `qimage` > 5s:** `ensure_image_producer_min_out()` expande automaticamente `producer@out`, `length` e `main_bin` quando imagens/slides superam 5s em `kdenlive_add_clip` ou `kdenlive_trim_clip`.
+  - **Filtro `--toolsets` / `--profile` (`KDENLIVE_MCP_PROFILE` / `KDENLIVE_MCP_TOOLSETS`):** perfis `minimal`, `creator`, `studio` e `full` (ou categorias explícitas `core,audio,color,motion,vfx,craftsuite,library,wave4,wave5,ui`).
+  - **5 novas ferramentas:** `kdenlive_redo`, `kdenlive_close_gaps`, `kdenlive_copy_attributes`, `kdenlive_diff_project` e `kdenlive_clean_cache` (`dry_run=true` por padrão).
+  - **Ergonomia:** `dry_run=true` e guarda anti-conflito `expected_mtime_ms` em `kdenlive_batch_edit`; `file_mtime_ms` e `kdenlive_lock_detected` em `kdenlive_inspect_project`; `compare_raw=true` (split Antes/Depois) em `kdenlive_render_preview`; `micro_fade_ms` em `kdenlive_auto_cut_silence` e `all_clips=true` em `kdenlive_add_fade`.
+- **CraftSuite Expandido & Provedores Externos Onda 2 (BYOK):**
+  - `kdenlive_apply_film_emulation` (**FilmCraft**) e `kdenlive_import_design_overlay` (**DesignCraft / FigCraft**) em `craftsuite.rs`.
+  - Provedores opt-in com chave opcional em env: `pexels` (`PEXELS_API_KEY`), `pixabay` (`PIXABAY_API_KEY`) e `freesound` (`FREESOUND_API_KEY`), com validação HTTPS/magic-bytes e créditos automáticos (`tests/providers_wave2_tests.rs`).
+
 ## Novidades na v0.12.0 (Onda 4: IA Local STT, Multi-Cam Sync, Sequências Aninhadas, Render Queue & CraftSuite Instalado/Portátil)
 
 - **4 novas ferramentas da Onda 4 (`server-rs/src/wave4.rs` + `tests/wave4_tests.rs`), totalizando 110 ferramentas MCP:**

@@ -29,3 +29,9 @@ Comece com `kdenlive_check_craft_suite` e `kdenlive_inspect_project`. Confira FP
 ## Acesso e revisão
 
 No MCP do EffectCraft, consulte `agent_folders`. Limite `--automation-read-root` às entradas autorizadas e `--automation-write-root` à pasta de saída. Use `kdenlive_stage_asset` para ativos permitidos. Respeite recusas de scripts e caminhos. Preserve .vfx_cache enquanto o projeto referenciar seus arquivos. Confira prévias e execute `kdenlive_validate_project` antes de exportar.
+
+## Tracking e continuidade de cor
+
+Exporte centros normalizados do rosto ou ponto para `tracking_json_path` em `kdenlive_smart_reframe` com `mode="track_subject"`. Use um array de objetos com `time_s`, `x` e `y`, ou `{"fps":30,"frames":[{"frame":0,"center":[0.4,0.5]}]}`. O tempo é relativo ao clipe quando há `entry_index`. Use apenas uma origem de pontos. O peso anterior `smoothing=0` segue cada amostra e `1` fixa o primeiro centro.
+
+Para igualar câmeras, escolha um quadro de referência neutro. Simule `kdenlive_match_color` com `reference_path`, `reference_s`, `entry_index`, `strength=0.5` e `dry_run=true`. Após aplicar, compare a pele e os realces com `kdenlive_render_preview` e `compare_raw=true`. Confira a passagem entre planos em `kdenlive_open_timeline_ui` antes de adicionar grão com `kdenlive_apply_film_emulation`.

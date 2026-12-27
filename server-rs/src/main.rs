@@ -9,14 +9,18 @@ mod effects;
 mod env;
 mod error;
 mod library;
+mod mcp_app;
 mod media;
 mod mlt;
 mod nle_pro;
 mod phase2;
 mod phase3_features;
+mod phase4_utils;
 mod timecode;
 mod tools;
 mod wave4;
+mod wave5;
+mod wave6;
 
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
@@ -35,6 +39,15 @@ const MAX_INLINE_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 static STDOUT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ACTIVE_CANCELS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
 static ACTIVE_TOOL_CTX: OnceLock<Mutex<RequestContext>> = OnceLock::new();
+static ACTIVE_TOOLSET_FILTER: OnceLock<tools::ToolsetFilter> = OnceLock::new();
+
+fn active_toolset_filter() -> &'static tools::ToolsetFilter {
+    ACTIVE_TOOLSET_FILTER.get_or_init(|| {
+        let profile = std::env::var("KDENLIVE_MCP_PROFILE").ok();
+        let toolsets = std::env::var("KDENLIVE_MCP_TOOLSETS").ok();
+        tools::ToolsetFilter::from_profile_and_list(profile.as_deref(), toolsets.as_deref())
+    })
+}
 
 #[derive(Clone, Default)]
 struct RequestContext {
@@ -225,6 +238,14 @@ fn tool_annotations_for(name: &str) -> Value {
         .or_else(|| craftsuite::tool_annotation_flags(name))
         .or_else(|| effectcraft_vfx::tool_annotation_flags(name))
         .or_else(|| wave4::tool_annotation_flags(name))
+        .or_else(|| wave5::tool_annotation_flags(name))
+        .or_else(|| match name {
+            wave6::H => Some((true,false,true,false)),
+            wave6::B => Some((false,false,false,true)),
+            _ => None,
+        })
+        .or_else(|| phase4_utils::tool_annotation_flags(name))
+        .or_else(|| mcp_app::tool_annotation_flags(name))
     {
         return json!({
             "readOnlyHint": ro,
@@ -264,6 +285,7 @@ fn tool_annotations_for(name: &str) -> Value {
             | "kdenlive_auto_cut_silence"
             | "kdenlive_batch_edit"
             | "kdenlive_undo"
+            | "kdenlive_redo"
             | "kdenlive_swap_proxy"
             | "kdenlive_export_video"
             | "kdenlive_lossless_cut"
@@ -302,7 +324,7 @@ fn tool_annotations_for(name: &str) -> Value {
 }
 
 fn list_annotated_tools() -> Value {
-    let mut list = tools::list_tools();
+    let mut list = tools::filter_tools(tools::list_tools(), active_toolset_filter());
     if let Some(arr) = list.as_array_mut() {
         for item in arr.iter_mut() {
             if let Some(obj) = item.as_object_mut() {
@@ -312,6 +334,9 @@ fn list_annotated_tools() -> Value {
                     .unwrap_or("")
                     .to_string();
                 obj.insert("annotations".to_string(), tool_annotations_for(&name));
+                if let Some(meta) = mcp_app::tool_meta_for(&name) {
+                    obj.insert("_meta".to_string(), meta);
+                }
             }
         }
     }
@@ -361,12 +386,46 @@ fn mcp_resources_list() -> Value {
             "name": "Color Grading, Safe Zones & Audio Loudness Specs",
             "mimeType": "application/json",
             "description": "Especificações técnicas de loudness (LUFS/True Peak), safe zones (16:9 e 9:16) e receitas MLT validadas (timeremap, glaxnimate, lift_gamma_gain, afftdn, pillar_echo)."
+        },
+        {
+            "uri": mcp_app::TIMELINE_APP_URI,
+            "name": "Kdenlive Timeline Studio (MCP App UI)",
+            "mimeType": mcp_app::TIMELINE_APP_MIME,
+            "description": "Interface interativa autocontida (SEP-1865 / @modelcontextprotocol/ext-apps) para timeline multi-faixa, scrubbing no melt, validação e ações rápidas.",
+            "_meta": {
+                "ui": {
+                    "prefersBorder": false
+                }
+            }
         }
     ])
 }
 
 fn handle_resources_read(id: &Value, params: &Value) -> Value {
     let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+    if let Some(res) = mcp_app::try_read_resource(uri) {
+        return match res {
+            Ok((mime, text)) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "contents": [{
+                        "uri": uri,
+                        "mimeType": mime,
+                        "text": text
+                    }]
+                }
+            }),
+            Err(err) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32603,
+                    "message": err.message
+                }
+            }),
+        };
+    }
     match uri {
         "kdenlive://presets" => {
             let val = env::list_presets_json();
@@ -897,6 +956,23 @@ fn execute_tool_call(
                     }
                 }
             }
+            if let (Some(summary), Some(structured)) = (
+                value.get("__mcp_text_summary").and_then(Value::as_str),
+                value.get("__mcp_structured_content"),
+            ) {
+                return json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{
+                            "type": "text",
+                            "text": summary
+                        }],
+                        "structuredContent": structured,
+                        "isError": false
+                    }
+                });
+            }
             let mut content = vec![json!({
                 "type": "text",
                 "text": serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
@@ -992,6 +1068,13 @@ fn handle_request(req: &Value) -> Option<Value> {
                 "resources": mcp_resources_list()
             }
         })),
+        "resources/templates/list" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "resourceTemplates": mcp_app::resource_templates_list()
+            }
+        })),
         "resources/read" => Some(handle_resources_read(id, &params)),
         "prompts/list" => Some(json!({
             "jsonrpc": "2.0",
@@ -1040,10 +1123,48 @@ struct ToolJob {
     cancel_flag: Arc<AtomicBool>,
 }
 
+fn parse_cli_toolset_filter(args: &[String]) -> Option<tools::ToolsetFilter> {
+    let mut profile: Option<String> = std::env::var("KDENLIVE_MCP_PROFILE").ok();
+    let mut toolsets: Option<String> = std::env::var("KDENLIVE_MCP_TOOLSETS").ok();
+    let mut saw_cli = false;
+    let mut i = 1usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if let Some(val) = a.strip_prefix("--profile=") {
+            profile = Some(val.to_string());
+            saw_cli = true;
+        } else if a == "--profile" && i + 1 < args.len() {
+            i += 1;
+            profile = Some(args[i].clone());
+            saw_cli = true;
+        } else if let Some(val) = a.strip_prefix("--toolsets=") {
+            toolsets = Some(val.to_string());
+            saw_cli = true;
+        } else if a == "--toolsets" && i + 1 < args.len() {
+            i += 1;
+            toolsets = Some(args[i].clone());
+            saw_cli = true;
+        }
+        i += 1;
+    }
+    if saw_cli || profile.is_some() || toolsets.is_some() {
+        Some(tools::ToolsetFilter::from_profile_and_list(
+            profile.as_deref(),
+            toolsets.as_deref(),
+        ))
+    } else {
+        None
+    }
+}
+
 fn main() {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--dump-catalog") {
+    let cli_args: Vec<String> = std::env::args().collect();
+    if cli_args.iter().skip(1).any(|arg| arg == "--dump-catalog") {
         print!("{}", catalog::markdown());
         return;
+    }
+    if let Some(filter) = parse_cli_toolset_filter(&cli_args) {
+        let _ = ACTIVE_TOOLSET_FILTER.set(filter);
     }
 
     let (tx, rx) = mpsc::channel::<ToolJob>();
@@ -1225,7 +1346,7 @@ mod tests {
         let res = handle_request(&json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list" }))
             .expect("resources/list response");
         let resources = res["result"]["resources"].as_array().expect("resources array");
-        assert_eq!(resources.len(), 7);
+        assert_eq!(resources.len(), 8);
         assert_eq!(resources[0]["uri"], json!("kdenlive://presets"));
         assert_eq!(resources[1]["uri"], json!("kdenlive://assets"));
         assert_eq!(resources[2]["uri"], json!("kdenlive://motion-catalog"));
@@ -1233,6 +1354,25 @@ mod tests {
         assert_eq!(resources[4]["uri"], json!("kdenlive://libraries"));
         assert_eq!(resources[5]["uri"], json!("kdenlive://craft-suite"));
         assert_eq!(resources[6]["uri"], json!("kdenlive://color-and-audio-specs"));
+        assert_eq!(resources[7]["uri"], json!(mcp_app::TIMELINE_APP_URI));
+
+        let tmpl = handle_request(&json!({ "jsonrpc": "2.0", "id": 44, "method": "resources/templates/list" }))
+            .expect("resources/templates/list response");
+        assert_eq!(
+            tmpl["result"]["resourceTemplates"].as_array().map(|a| a.len()),
+            Some(3)
+        );
+        let ui_read = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 45,
+            "method": "resources/read",
+            "params": { "uri": mcp_app::TIMELINE_APP_URI }
+        }))
+        .expect("ui resource read");
+        assert_eq!(
+            ui_read["result"]["contents"][0]["mimeType"],
+            json!(mcp_app::TIMELINE_APP_MIME)
+        );
 
         let res_cookbook = handle_request(&json!({
             "jsonrpc": "2.0",

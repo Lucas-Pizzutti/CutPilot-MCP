@@ -7,12 +7,12 @@ const repoData = './data/catalog.json';
 function domain(name) {
   if (/craft_suite|soundcraft|thumbnail|vector|2d_animation|photo_sequence|deck/.test(name)) return 'CraftSuite';
   if (/vfx_|roto|aep|lottie|motion|effectcraft|stinger/.test(name)) return 'Motion / VFX';
-  if (/library|libraries|stage_asset|fetch_asset|credits/.test(name)) return 'Libraries';
+  if (/suggest_broll|library|libraries|stage_asset|fetch_asset|credits/.test(name)) return 'Libraries';
   if (/audio|silence|sfx|beat|voice|transcribe|multicam/.test(name)) return 'Audio';
   if (/render|export|filmstrip|lossless|scopes/.test(name)) return 'Output';
-  if (/media|probe|proxy|scene|stabilize|archive|relink|interchange/.test(name)) return 'Media';
+  if (/detect_highlights|media|probe|proxy|scene|stabilize|archive|relink|interchange/.test(name)) return 'Media';
   if (/color_grade|censor|reframe|effect|filter|lut|overlay|key|fade|transform|burns/.test(name)) return 'Effects';
-  if (/clip|gap|track|marker|transition|title|subtitle|speed|freeze|sequence/.test(name)) return 'Timeline';
+  if (/open_timeline_ui|edit_by_transcript|clip|gap|track|marker|transition|title|subtitle|speed|freeze|sequence/.test(name)) return 'Timeline';
   return 'Project';
 }
 
