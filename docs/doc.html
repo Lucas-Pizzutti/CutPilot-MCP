@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Documentation · Kdenlive-MCP</title>
+<title>Documentation · CutPilot</title>
 <link rel="stylesheet" href="./styles.css">
 <style>
 .doc-wrap{width:min(920px,91%);margin:auto;padding:36px 0 72px}
@@ -37,9 +37,9 @@ article details[open] summary{margin-bottom:10px}
 </head>
 <body>
 <header><nav class="wrap">
-<a class="brand" href="./"><svg viewBox="0 0 34 32" width="32" fill="currentColor" aria-hidden="true"><path d="M1 3h18v5H1zm0 10h10v5H1zm0 10h18v5H1zM14 16 33 3v26Z"/></svg>Kdenlive-MCP</a>
-<a href="./#catalog">Catalog</a><a href="./inspector/">Inspector</a><a href="./doc.html?page=clients">Setup guide</a>
-<a class="git" href="https://github.com/Lucas-Pizzutti/Kdenlive-MCP">GitHub ↗</a>
+<a class="brand" href="./"><svg viewBox="0 0 34 32" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M1 3h18v5H1zm0 10h10v5H1zm0 10h18v5H1zM14 16 33 3v26Z"/></svg><span>CutPilot</span><small>for Kdenlive</small></a>
+<div class="nav-links"><a href="./#how">How it works</a><a href="./#catalog">Catalog</a><a href="./inspector/">Inspector</a><a href="./doc.html?page=clients">Setup guide</a></div>
+<a class="git-link" href="https://github.com/Lucas-Pizzutti/Kdenlive-MCP" target="_blank" rel="noopener">GitHub ↗</a>
 </nav></header>
 <main class="doc-wrap">
 <div class="doc-bar">
@@ -50,12 +50,12 @@ article details[open] summary{margin-bottom:10px}
 <label class="search doc-search" id="filterWrap" hidden><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="filter" placeholder="Filter sections…"></label>
 <article id="content"><p>Loading documentation…</p></article>
 </main>
-<footer class="wrap"><span>Kdenlive-MCP · v0.14.0</span><a href="./">Back to showcase ↑</a></footer>
+<footer class="wrap"><span>CutPilot (Kdenlive-MCP) · v0.14.0</span><a href="./">Back to showcase ↑</a></footer>
 <script>
 'use strict';
 const PAGES = {
-  clients: { file: './clients.md', title: 'Setup guide · Kdenlive-MCP' },
-  tools: { file: './TOOLS.md', title: 'Tool reference · Kdenlive-MCP' }
+  clients: { file: './clients.md', title: 'Setup guide · CutPilot' },
+  tools: { file: './TOOLS.md', title: 'Tool reference · CutPilot' }
 };
 const params = new URLSearchParams(location.search);
 const key = PAGES[params.get('page')] ? params.get('page') : 'clients';

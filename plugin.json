@@ -1,6 +1,6 @@
 {
   "name": "kdenlive",
-  "displayName": "Kdenlive Video Editor (Rust)",
+  "displayName": "CutPilot — Kdenlive Video Editor (MCP)",
   "description": "Servidor MCP nativo em Rust (130 ferramentas, 8 resources + 3 resource templates, 10 prompts, 5 skills modulares e MCP App nativo SEP-1865 Kdenlive Timeline Studio) para edição completa de projetos Kdenlive (.kdenlive / MLT XML) + Onda 5 (edição por transcrição/fillers, auto-switch multicam, J/L-cuts, color match, beat-sync, máscaras MLT, Brand Kits) + Onda 4 (STT Whisper/Vosk, sync multicam, sequências, batch export) + NLE Pro + EffectCraft VFX + ArtCraft/CraftSuite (incl. FilmCraft/DesignCraft) + Bibliotecas Locais e Provedores Externos Onda 1/2.",
   "version": "0.14.0",
   "suggestedPrompts": [

@@ -1,4 +1,6 @@
-# Connect Kdenlive-MCP v0.14.0
+# Connect CutPilot (kdenlive-mcp) · v0.14.0
+
+> CutPilot is the public brand for the native Rust `kdenlive-mcp` server. The binary name (`kdenlive-mcp`) and MCP tool prefix (`kdenlive_*`) stay unchanged for backwards compatibility.
 
 Choose one configuration per client. The client launches the server over stdio without arguments. Replace `/path/to/bin/kdenlive-mcp` with the absolute path to the extracted executable. On Windows, use forward slashes such as `C:/Tools/Kdenlive-MCP/bin/kdenlive-mcp.exe`. For a source build, point to `server-rs/target/release/kdenlive-mcp` instead (add `.exe` on Windows).
 
