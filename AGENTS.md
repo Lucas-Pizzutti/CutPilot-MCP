@@ -1,4 +1,4 @@
-# Editing with Kdenlive-MCP v0.14.0
+# Editing with Kdenlive-MCP v0.12.0
 
 When the user requests a video edit or a Kdenlive project operation, use the `kdenlive` MCP server. Consult [client setup](docs/clients.md) if it is unavailable. Use the registered schemas and [tool reference](docs/TOOLS.md) for arguments. The [editing skill](skills/kdenlive/SKILL.md) covers specialized workflows.
 
@@ -14,7 +14,7 @@ When the user requests a video edit or a Kdenlive project operation, use the `kd
 1. Probe inputs with `kdenlive_probe_media` or `kdenlive_probe_batch`. For a simple cut without filters, consider `kdenlive_lossless_cut` and explain keyframe limitations.
 2. Create a matching project with `kdenlive_auto_project_from_media`. Before changing an existing project, run `kdenlive_inspect_project`. Start with `summary_only=true` for a large timeline, then inspect the target tracks.
 3. Use `kdenlive_detect_silence`, `kdenlive_detect_scenes` or `kdenlive_detect_beats` when the brief calls for analysis. Preserve A/V sync with `auto_link` or explicit `linked_tracks` on supported operations.
-4. Group three or more compatible changes in `kdenlive_batch_edit` (supports `dry_run=true` and `expected_mtime_ms`). Check the resulting timeline with `kdenlive_open_timeline_ui` (MCP App) or `kdenlive_diff_project`. Use `kdenlive_list_snapshots`, `kdenlive_undo` and `kdenlive_redo` for recovery. Avoid undoing unrelated user work.
+4. Group three or more compatible changes in `kdenlive_batch_edit`. Check the resulting timeline. Use `kdenlive_list_snapshots` and `kdenlive_undo` for recovery. Avoid undoing unrelated user work.
 5. Discover assets with `kdenlive_list_assets` and `kdenlive_search_library`. Inspect effect parameters with `kdenlive_inspect_effect`. Use `kdenlive_normalize_audio` for loudness correction. Keep external providers opt-in and use `kdenlive_export_credits` for downloaded assets.
 
 ## Motion graphics

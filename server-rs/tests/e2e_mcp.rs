@@ -1,5 +1,163 @@
-include!("fixtures/stdio.rs");
+use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// Test harness: TempDir RAII + real JSON-RPC 2.0 stdio client
+// ---------------------------------------------------------------------------
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "kdenlive_e2e_{}_{}",
+            prefix,
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&path).expect("failed to create temp dir");
+        Self { path }
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+
+    fn write_file(&self, name: &str, contents: &[u8]) -> PathBuf {
+        let p = self.join(name);
+        fs::write(&p, contents).expect("failed to write temp fixture");
+        p
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct McpClient {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl McpClient {
+    fn spawn() -> Self {
+        Self::spawn_with_env(&[])
+    }
+
+    fn spawn_with_env(extra_env: &[(&str, &str)]) -> Self {
+        let exe = env!("CARGO_BIN_EXE_kdenlive-mcp");
+        let mut cmd = Command::new(exe);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
+            .spawn()
+            .unwrap_or_else(|e| panic!("failed to spawn {exe}: {e}"));
+        let stdin = child.stdin.take().expect("child stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("child stdout"));
+        Self {
+            child,
+            stdin: Some(stdin),
+            stdout,
+        }
+    }
+
+    fn send_raw_line(&mut self, line: &str) {
+        let stdin = self.stdin.as_mut().expect("stdin already closed");
+        writeln!(stdin, "{line}").expect("failed to write to child stdin");
+        stdin.flush().expect("failed to flush child stdin");
+    }
+
+    fn read_json_line(&mut self) -> Value {
+        let mut line = String::new();
+        let n = self
+            .stdout
+            .read_line(&mut line)
+            .expect("failed to read from child stdout");
+        assert!(n > 0, "unexpected EOF reading JSON-RPC response from server");
+        serde_json::from_str(line.trim())
+            .unwrap_or_else(|e| panic!("invalid JSON from server: {e}\nraw line: {line}"))
+    }
+
+    fn request(&mut self, id: i64, method: &str, params: Value) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        self.send_raw_line(&serde_json::to_string(&req).unwrap());
+        let resp = self.read_json_line();
+        assert_eq!(resp["jsonrpc"], json!("2.0"));
+        assert_eq!(resp["id"], json!(id), "response id mismatch: {resp}");
+        resp
+    }
+
+    fn notify(&mut self, method: &str, params: Option<Value>) {
+        let msg = match params {
+            Some(p) => json!({ "jsonrpc": "2.0", "method": method, "params": p }),
+            None => json!({ "jsonrpc": "2.0", "method": method }),
+        };
+        self.send_raw_line(&serde_json::to_string(&msg).unwrap());
+    }
+
+    fn call_tool(&mut self, id: i64, name: &str, arguments: Value) -> (Value, bool) {
+        let resp = self.request(
+            id,
+            "tools/call",
+            json!({
+                "name": name,
+                "arguments": arguments,
+            }),
+        );
+        assert!(
+            resp.get("error").is_none(),
+            "unexpected JSON-RPC protocol error on tools/call({name}): {resp}"
+        );
+        let result = &resp["result"];
+        let is_error = result["isError"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("missing boolean result.isError in: {resp}"));
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing result.content[0].text in: {resp}"));
+        let payload: Value = serde_json::from_str(text)
+            .unwrap_or_else(|e| panic!("tool '{name}' text was not JSON ({e}): {text}"));
+        (payload, is_error)
+    }
+
+    fn call_tool_ok(&mut self, id: i64, name: &str, arguments: Value) -> Value {
+        let (payload, is_error) = self.call_tool(id, name, arguments);
+        assert!(
+            !is_error,
+            "expected tool '{name}' to succeed, got isError=true: {payload}"
+        );
+        payload
+    }
+}
+
+impl Drop for McpClient {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+fn path_str(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
 
 fn find_track<'a>(inspect: &'a Value, id: &str) -> &'a Value {
     inspect["tracks"]
@@ -11,7 +169,7 @@ fn find_track<'a>(inspect: &'a Value, id: &str) -> &'a Value {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Full MCP protocol, UTF-8 BOM, notifications, tools/list (130 tools), errors
+// 1. Full MCP protocol, UTF-8 BOM, notifications, tools/list (57 tools), errors
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -63,18 +221,7 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
 
     let res_resp = client.request(4, "resources/list", json!({}));
     let resources = res_resp["result"]["resources"].as_array().expect("resources array");
-    assert_eq!(resources.len(), 8, "expected 8 MCP resources: {res_resp}");
-    let res_tmpls = client.request(43, "resources/templates/list", json!({}));
-    assert_eq!(
-        res_tmpls["result"]["resourceTemplates"].as_array().map(|a| a.len()),
-        Some(3),
-        "expected 3 resource templates: {res_tmpls}"
-    );
-    let res_read_ui = client.request(44, "resources/read", json!({ "uri": "ui://kdenlive/timeline.html" }));
-    assert_eq!(
-        res_read_ui["result"]["contents"][0]["mimeType"],
-        json!("text/html;profile=mcp-app")
-    );
+    assert_eq!(resources.len(), 7, "expected 7 MCP resources: {res_resp}");
     let res_read_presets = client.request(41, "resources/read", json!({ "uri": "kdenlive://presets" }));
     assert_eq!(
         res_read_presets["result"]["contents"][0]["uri"],
@@ -131,12 +278,12 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         json!("2025-06-18")
     );
 
-    // 1d. tools/list: exactly 130 unique tools, inputSchema.type == "object", zero empty `{}` schemas, coherent annotations
+    // 1d. tools/list: exactly 112 unique tools, inputSchema.type == "object", zero empty `{}` schemas, coherent annotations
     let tools_resp = client.request(7, "tools/list", json!({}));
     let tools = tools_resp["result"]["tools"]
         .as_array()
         .expect("result.tools array");
-    assert_eq!(tools.len(), 130, "expected exactly 130 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 112, "expected exactly 112 MCP tools, got {}", tools.len());
 
     let expected_read_only: HashSet<&str> = [
         "kdenlive_check_environment",
@@ -147,7 +294,6 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_probe_batch",
         "kdenlive_detect_silence",
         "kdenlive_detect_scenes",
-        "kdenlive_detect_highlights",
         "kdenlive_list_effects",
         "kdenlive_inspect_effect",
         "kdenlive_list_assets",
@@ -159,10 +305,6 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_list_libraries",
         "kdenlive_search_library",
         "kdenlive_check_craft_suite",
-        "kdenlive_diff_project",
-        "kdenlive_open_timeline_ui",
-        "kdenlive_ui_render_frame",
-        "kdenlive_ui_list_projects",
     ]
     .into_iter()
     .collect();
@@ -176,8 +318,6 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_auto_cut_silence",
         "kdenlive_batch_edit",
         "kdenlive_undo",
-        "kdenlive_redo",
-        "kdenlive_clean_cache",
         "kdenlive_swap_proxy",
         "kdenlive_export_video",
         "kdenlive_lossless_cut",
@@ -211,14 +351,6 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_transcribe_audio",
         "kdenlive_sync_multicam_audio",
         "kdenlive_batch_export",
-        "kdenlive_edit_by_transcript",
-        "kdenlive_auto_switch_multicam",
-        "kdenlive_add_jl_cut",
-        "kdenlive_match_color",
-        "kdenlive_assemble_on_beats",
-        "kdenlive_add_mask",
-        "kdenlive_manage_brand_kit",
-        "kdenlive_ui_quick_action",
     ]
     .into_iter()
     .collect();
@@ -234,7 +366,6 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
         "kdenlive_stage_asset",
         "kdenlive_export_credits",
         "kdenlive_relink_media",
-        "kdenlive_close_gaps",
     ]
     .into_iter()
     .collect();
@@ -301,7 +432,7 @@ fn e2e_protocol_bom_notifications_tools_list_and_errors() {
 
         assert_eq!(
             open_world,
-            matches!(name,"kdenlive_fetch_asset"|"kdenlive_suggest_broll"),
+            name == "kdenlive_fetch_asset",
             "tool '{name}' has unexpected openWorldHint={open_world}"
         );
         assert!(

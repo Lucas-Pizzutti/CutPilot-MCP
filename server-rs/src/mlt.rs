@@ -803,130 +803,6 @@ impl MltProject {
             .collect())
     }
 
-    pub fn list_redo_snapshots(project_path: &str) -> Vec<Value> {
-        let redo_dir = Self::history_dir(Path::new(project_path)).join(".redo");
-        if !redo_dir.is_dir() {
-            return Vec::new();
-        }
-        collect_snapshots_sorted(&redo_dir)
-            .into_iter()
-            .map(|s| {
-                json!({
-                    "id": s.id,
-                    "path": norm_path(&s.path),
-                    "size_bytes": s.size_bytes,
-                    "timestamp_ms": s.timestamp_ms,
-                })
-            })
-            .collect()
-    }
-
-    pub fn file_mtime_ms(project_path: &Path) -> Option<u128> {
-        fs::metadata(project_path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis())
-    }
-
-    pub fn detect_gui_locks(project_path: &Path) -> Vec<String> {
-        let mut locks = Vec::new();
-        let Some(fname) = project_path.file_name().and_then(|n| n.to_str()) else {
-            return locks;
-        };
-        let parent = project_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let candidates = [
-            parent.join(format!("{fname}.lock")),
-            parent.join(format!(".{fname}.lock")),
-            parent.join(format!(".~lock.{fname}#")),
-            parent.join(format!("{fname}~")),
-        ];
-        for cand in candidates {
-            if cand.exists() {
-                locks.push(norm_path(&cand));
-            }
-        }
-        locks
-    }
-
-    pub fn redo_snapshot(
-        project_path: &str,
-        snapshot_id: Option<&str>,
-        steps_forward: usize,
-    ) -> AppResult<Value> {
-        let proj_path = Path::new(project_path);
-        let hdir = Self::history_dir(proj_path);
-        let redo_dir = hdir.join(".redo");
-        let snaps = collect_snapshots_sorted(&redo_dir);
-        if snaps.is_empty() {
-            return Err(AppError::not_found(format!(
-                "Nenhum backup de redo disponível para '{}'.",
-                proj_path.display()
-            ))
-            .with_hint("Execute kdenlive_undo antes ou consulte kdenlive_list_snapshots."));
-        }
-
-        let target_idx = if let Some(req_id) = snapshot_id.map(str::trim).filter(|s| !s.is_empty()) {
-            let clean_id = req_id.strip_suffix(".kdenlive").unwrap_or(req_id);
-            snaps
-                .iter()
-                .position(|s| s.id == clean_id)
-                .ok_or_else(|| {
-                    AppError::not_found(format!("Backup de redo '{req_id}' não encontrado."))
-                        .with_hint("Use kdenlive_list_snapshots para listar os redo_snapshots disponíveis.")
-                })?
-        } else {
-            let steps = steps_forward.max(1);
-            let idx = steps - 1;
-            if idx >= snaps.len() {
-                return Err(AppError::invalid_arg(format!(
-                    "steps={steps} excede os {} backup(s) de redo disponíveis.",
-                    snaps.len()
-                ))
-                .with_hint("Informe um valor menor para steps ou consulte kdenlive_list_snapshots."));
-            }
-            idx
-        };
-
-        let target = snaps[target_idx].clone();
-        let redo_bytes = fs::read(&target.path)?;
-
-        // Push current state back onto the undo stack so redo itself can be undone
-        let mut undo_backup_path: Option<String> = None;
-        if proj_path.is_file() && fs::create_dir_all(&hdir).is_ok() {
-            let ts = now_unix_ms();
-            let seq = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
-            let undo_file = hdir.join(format!("{ts:013}_{seq:06}.kdenlive"));
-            if fs::copy(proj_path, &undo_file).is_ok() {
-                undo_backup_path = Some(norm_path(&undo_file));
-                let undo_snaps = collect_snapshots_sorted(&hdir);
-                for old in undo_snaps.iter().skip(MAX_HISTORY_SNAPSHOTS) {
-                    let _ = fs::remove_file(&old.path);
-                }
-            }
-        }
-
-        atomic_write_bytes(proj_path, &redo_bytes)?;
-
-        for consumed in &snaps[..=target_idx] {
-            let _ = fs::remove_file(&consumed.path);
-        }
-        let remaining = snaps.len().saturating_sub(target_idx + 1);
-
-        Ok(json!({
-            "status": "redone",
-            "project_path": norm_path(proj_path),
-            "restored_redo_id": target.id,
-            "restored_timestamp_ms": target.timestamp_ms,
-            "steps_redone": target_idx + 1,
-            "remaining_redo_snapshots": remaining,
-            "undo_backup_path": undo_backup_path,
-        }))
-    }
-
     pub fn restore_snapshot(
         project_path: &str,
         snapshot_id: Option<&str>,
@@ -1318,14 +1194,6 @@ impl MltProject {
     }
 
     pub fn video_duration_seconds(&self) -> f64 {
-        if self.gui_sequence().is_some() {
-            return self
-                .ordered_primary_tracks()
-                .into_iter()
-                .filter(|(_, audio)| !audio)
-                .map(|(id, _)| self.playlist_duration(&id))
-                .fold(0., f64::max);
-        }
         let pl_ids: Vec<String> = self
             .root
             .child_elements()
@@ -2443,62 +2311,6 @@ impl MltProject {
         }
     }
 
-    /// Expands still-image (`qimage` / `pixbuf`) producer `out` and `length` (plus its
-    /// `main_bin` entry) whenever a timeline clip requests a duration longer than the
-    /// default 5-second still length, preventing MLT `melt` from clamping the image early.
-    pub fn ensure_image_producer_min_out(&mut self, producer_id: &str, min_out_frame: u64) -> bool {
-        let fps = self.fps();
-        let should_expand = self
-            .find_producer(producer_id)
-            .map(|prod| {
-                let svc = prod
-                    .get_prop("mlt_service")
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                if svc != "qimage" && svc != "pixbuf" {
-                    return false;
-                }
-                let cur_out = prod
-                    .attr("out")
-                    .map(|s| parse_xml_frame(s, fps))
-                    .unwrap_or(0);
-                let cur_len = prod
-                    .get_prop("length")
-                    .map(|s| parse_xml_frame(&s, fps))
-                    .unwrap_or(0);
-                min_out_frame > cur_out || min_out_frame.saturating_add(1) > cur_len
-            })
-            .unwrap_or(false);
-        if !should_expand {
-            return false;
-        }
-        let new_out_str = min_out_frame.to_string();
-        let new_len_str = min_out_frame.saturating_add(1).to_string();
-        if let Some(prod) = self.find_producer_mut(producer_id) {
-            prod.set_attr("out", new_out_str.clone());
-            prod.set_prop("length", new_len_str);
-        }
-        if let Some(bin) = self
-            .root
-            .child_elements_mut()
-            .find(|e| e.name == "playlist" && e.attr("id") == Some("main_bin"))
-        {
-            for entry in bin
-                .child_elements_mut()
-                .filter(|e| e.name == "entry" && e.attr("producer") == Some(producer_id))
-            {
-                let cur = entry
-                    .attr("out")
-                    .map(|s| parse_xml_frame(s, fps))
-                    .unwrap_or(0);
-                if min_out_frame > cur {
-                    entry.set_attr("out", new_out_str.clone());
-                }
-            }
-        }
-        true
-    }
-
     pub fn resolve_track_id(&self, track: &str) -> AppResult<String> {
         let raw = track.trim();
         let lower = raw.to_lowercase();
@@ -2665,37 +2477,7 @@ impl MltProject {
         total
     }
 
-    // GUI saves wrap the active sequence in a one-track project tractor.
-    fn gui_sequence(&self) -> Option<(usize, usize)> {
-        let (wrapper, node) = self
-            .root
-            .children
-            .iter()
-            .enumerate()
-            .find_map(|(i, n)| match n {
-                XmlNode::Element(e)
-                    if e.name == "tractor"
-                        && e.get_prop("kdenlive:projectTractor").as_deref() == Some("1") =>
-                {
-                    Some((i, e))
-                }
-                _ => None,
-            })?;
-        let mut tracks = node.child_elements().filter(|e| e.name == "track");
-        let id = tracks.next()?.attr("producer")?;
-        if tracks.next().is_some() {
-            return None;
-        }
-        let active = self.root.children.iter().position(|n| matches!(n, XmlNode::Element(e)
-                if e.name == "tractor" && e.attr("id") == Some(id)
-                && e.child_elements().any(|t| t.name == "track" && t.attr("producer").is_some_and(|p| self.root.find_child_with_attr("tractor","id",p).is_some()))))?;
-        Some((wrapper, active))
-    }
-
     pub fn main_tractor_index(&self) -> Option<usize> {
-        if let Some((_, active)) = self.gui_sequence() {
-            return Some(active);
-        }
         let mut last_tractor = None;
         for (i, n) in self.root.children.iter().enumerate() {
             if let XmlNode::Element(el) = n {
@@ -2720,44 +2502,30 @@ impl MltProject {
         let black_tc = seconds_to_tc(max_dur.max(0.04));
 
         let main_idx = self.main_tractor_index();
-        let gui = self.gui_sequence();
-        if let Some((wrapper, _)) = gui {
-            if let XmlNode::Element(tr) = &mut self.root.children[wrapper] {
-                tr.set_attr("out", out_frame.to_string());
-                for child in tr.child_elements_mut().filter(|c| c.name == "track") {
-                    child.set_attr("out", out_frame.to_string());
-                }
-            }
-        }
         // Keep sub-tractors' `out` aligned with their playlists so added clips aren't truncated
         let sub_tractor_updates: Vec<(usize, u64)> = self
-                .root
-                .children
-                .iter()
-                .enumerate()
-                .filter_map(|(i, node)| {
-                    if Some(i) == main_idx {
-                        return None;
+            .root
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| {
+                if Some(i) == main_idx {
+                    return None;
+                }
+                let XmlNode::Element(st) = node else { return None; };
+                if st.name != "tractor" || st.attr("out").is_none() {
+                    return None;
+                }
+                let mut st_dur = 0.0f64;
+                for t in st.child_elements().filter(|e| e.name == "track") {
+                    if let Some(pid) = t.attr("producer") {
+                        st_dur = st_dur.max(self.playlist_duration(pid));
                     }
-                    let XmlNode::Element(st) = node else { return None; };
-                    if st.name != "tractor" || st.attr("out").is_none() {
-                        return None;
-                    }
-                    // Leave other sequences and the project wrapper intact.
-                    if gui.is_some() && !st.attr("id").is_some_and(|id| {
-                        matches!(&self.root.children[main_idx.unwrap()], XmlNode::Element(main)
-                            if main.child_elements().any(|t| t.name=="track" && t.attr("producer")==Some(id)))
-                    }) { return None; }
-                    let mut st_dur = 0.0f64;
-                    for t in st.child_elements().filter(|e| e.name == "track") {
-                        if let Some(pid) = t.attr("producer") {
-                            st_dur = st_dur.max(self.playlist_duration(pid));
-                        }
-                    }
-                    let st_frames = seconds_to_frames(st_dur, fps);
-                    Some((i, st_frames.saturating_sub(1)))
-                })
-                .collect();
+                }
+                let st_frames = seconds_to_frames(st_dur, fps);
+                Some((i, st_frames.saturating_sub(1)))
+            })
+            .collect();
         for (i, st_out) in sub_tractor_updates {
             if let Some(XmlNode::Element(st)) = self.root.children.get_mut(i) {
                 st.set_attr("out", st_out.to_string());
@@ -2772,10 +2540,7 @@ impl MltProject {
                     if child.name == "transition"
                         && child.get_prop("kdenlive:open_ended").as_deref() == Some("1")
                     {
-                        let in_f = child
-                            .attr("in")
-                            .map(|s| parse_xml_frame(s, fps))
-                            .unwrap_or(0);
+                        let in_f = child.attr("in").map(|s| parse_xml_frame(s, fps)).unwrap_or(0);
                         child.set_attr("out", out_frame.max(in_f).to_string());
                     }
                 }
@@ -3291,15 +3056,10 @@ impl MltProject {
 
         let video_dur = self.video_duration_seconds();
         let total_dur = self.total_duration_seconds();
-        let file_mtime_ms = Self::file_mtime_ms(&self.path);
-        let gui_locks = Self::detect_gui_locks(&self.path);
 
         json!({
             "project_path": norm_path(&self.path),
             "summary_only": summary_only,
-            "file_mtime_ms": file_mtime_ms,
-            "kdenlive_lock_detected": !gui_locks.is_empty(),
-            "kdenlive_lock_files": gui_locks,
             "fps": (fps * 10000.0).round() / 10000.0,
             "total_duration_s": (total_dur * 1000.0).round() / 1000.0,
             "total_duration_tc": seconds_to_tc(total_dur),
@@ -3313,363 +3073,6 @@ impl MltProject {
             "custom_transitions": custom_transitions,
             "markers": guides,
         })
-    }
-
-    /// Returns any MLT filter services present in the project that Kdenlive Desktop's GUI
-    /// typically flags for removal on open (e.g. raw `avfilter.ass` used by `melt` headless).
-    pub fn gui_unsupported_filter_services(&self) -> Vec<String> {
-        fn walk(el: &XmlElement, out: &mut Vec<String>) {
-            if el.name == "filter" {
-                if let Some(svc) = el.get_prop("mlt_service") {
-                    if svc == "avfilter.ass" && !out.contains(&svc) {
-                        out.push(svc);
-                    }
-                }
-            }
-            for child in el.child_elements() {
-                walk(child, out);
-            }
-        }
-        let mut found = Vec::new();
-        walk(&self.root, &mut found);
-        found
-    }
-
-    /// Converts a flat MCP-generated `.kdenlive` project into a Kdenlive 23.08+/24/25/26
-    /// (`version="1.1"`) multi-tractor sequence project so Kdenlive Desktop opens it cleanly
-    /// without `Found an invalid sequence clip in Bin: {00000000-...}`.
-    ///
-    /// Idempotent: returns `false` if the project already has a GUI sequence wrapper.
-    pub fn upgrade_to_gui_1_1(&mut self) -> bool {
-        if self.gui_sequence().is_some() {
-            return false;
-        }
-        let Some(old_tr_idx) = self.main_tractor_index() else {
-            return false;
-        };
-
-        let fps = self.fps();
-        let total_dur = self.total_duration_seconds();
-        let out_frame = seconds_to_frames(total_dur, fps).saturating_sub(1);
-        let out_str = out_frame.to_string();
-        let seq_uuid = format!("{{{}}}", Uuid::new_v4());
-
-        // Capture old tractor's track order (index -> playlist_id) and custom non-internal transitions
-        let mut old_idx_to_pl: std::collections::HashMap<usize, String> =
-            std::collections::HashMap::new();
-        let mut custom_transitions: Vec<XmlElement> = Vec::new();
-        let mut extra_tractor_filters: Vec<XmlElement> = Vec::new();
-        if let Some(XmlNode::Element(old_tr)) = self.root.children.get(old_tr_idx) {
-            for (i, t) in old_tr
-                .child_elements()
-                .filter(|e| e.name == "track")
-                .enumerate()
-            {
-                if let Some(pid) = t.attr("producer") {
-                    old_idx_to_pl.insert(i, pid.to_string());
-                }
-            }
-            for t in old_tr.child_elements().filter(|e| e.name == "transition") {
-                if t.get_prop("internal_added").as_deref() != Some("237") {
-                    custom_transitions.push(t.clone());
-                }
-            }
-            for f in old_tr.child_elements().filter(|e| e.name == "filter") {
-                if f.get_prop("internal_added").as_deref() != Some("237") {
-                    extra_tractor_filters.push(f.clone());
-                }
-            }
-        }
-
-        // Partition root children into profile, producers/chains, main_bin, audio/video playlists, and other elements (e.g. nested sequences)
-        let mut profile_el: Option<XmlElement> = None;
-        let mut media_nodes: Vec<XmlElement> = Vec::new();
-        let mut other_tractors: Vec<XmlElement> = Vec::new();
-        let mut old_main_bin: Option<XmlElement> = None;
-        let mut audio_pls: Vec<XmlElement> = Vec::new();
-        let mut video_pls: Vec<XmlElement> = Vec::new();
-        let mut existing_ids: HashSet<String> = HashSet::new();
-
-        for (i, node) in self.root.children.drain(..).enumerate() {
-            let XmlNode::Element(mut el) = node else {
-                continue;
-            };
-            if i == old_tr_idx {
-                continue;
-            }
-            if let Some(id) = el.attr("id") {
-                existing_ids.insert(id.to_string());
-            }
-            match el.name.as_str() {
-                "profile" => profile_el = Some(el),
-                "producer" | "chain" => media_nodes.push(el),
-                "tractor" => other_tractors.push(el),
-                "playlist" if el.attr("id") == Some("main_bin") => old_main_bin = Some(el),
-                "playlist" => {
-                    let is_audio = el.get_prop("kdenlive:audio_track").as_deref() == Some("1");
-                    if is_audio {
-                        audio_pls.push(el);
-                    } else {
-                        video_pls.push(el);
-                    }
-                }
-                _ => {
-                    el.set_prop("kdenlive:preserved", "1");
-                    media_nodes.push(el);
-                }
-            }
-        }
-
-        // Assign unique integer kdenlive:id (starting at 4; 3 is reserved for the main sequence)
-        let mut next_kid: u64 = 4;
-        for node in &mut media_nodes {
-            if let Some(existing) = node
-                .get_prop("kdenlive:id")
-                .and_then(|s| s.trim().parse::<u64>().ok())
-            {
-                next_kid = next_kid.max(existing + 1);
-            }
-        }
-        for node in &mut media_nodes {
-            if (node.name == "producer" || node.name == "chain")
-                && node.get_prop("kdenlive:id").is_none()
-            {
-                node.set_prop("kdenlive:id", next_kid.to_string());
-                next_kid += 1;
-            }
-        }
-
-        // Kdenlive GUI orders audio tracks bottom-to-top (A_n .. A1) then video bottom-to-top (V1 .. V_n)
-        audio_pls.reverse();
-
-        let mut new_children: Vec<XmlNode> = Vec::new();
-        if let Some(prof) = profile_el {
-            new_children.push(XmlNode::Element(prof));
-        }
-        for node in media_nodes {
-            new_children.push(XmlNode::Element(node));
-        }
-        for tr in other_tractors {
-            new_children.push(XmlNode::Element(tr));
-        }
-
-        // black_track at index 0 of sequence tractor
-        let mut black = XmlElement::with_attrs(
-            "producer",
-            vec![
-                ("id", "black_track".to_string()),
-                ("in", "0".to_string()),
-                ("out", out_str.clone()),
-            ],
-        );
-        black.set_prop("length", "2147483647");
-        black.set_prop("eof", "continue");
-        black.set_prop("resource", "black");
-        black.set_prop("aspect_ratio", "1");
-        black.set_prop("mlt_service", "color");
-        black.set_prop("kdenlive:playlistid", "black_track");
-        black.set_prop("mlt_image_format", "rgba");
-        black.set_prop("set.test_audio", "0");
-        new_children.push(XmlNode::Element(black));
-
-        // Build per-track sub-tractors (playlist + secondary playlist)
-        let mut sub_tractors: Vec<(String, String, bool)> = Vec::new();
-        let mut next_tr_num = 0usize;
-        let alloc_tractor_id = |num: &mut usize, used: &mut HashSet<String>| -> String {
-            loop {
-                let cand = format!("tractor{}", *num);
-                *num += 1;
-                if used.insert(cand.clone()) {
-                    return cand;
-                }
-            }
-        };
-
-        let mut new_pl_to_seq_idx: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-        let audio_count = audio_pls.len();
-
-        for (is_audio, pls) in [(true, audio_pls), (false, video_pls)] {
-            for pl in pls {
-                let pl_id = pl.attr("id").unwrap_or("playlist").to_string();
-                let mut pl_b_id = format!("{pl_id}_b");
-                while existing_ids.contains(&pl_b_id) {
-                    pl_b_id.push('_');
-                }
-                existing_ids.insert(pl_b_id.clone());
-
-                let track_name = pl
-                    .get_prop("kdenlive:track_name")
-                    .unwrap_or_else(|| pl_id.clone());
-                let st_id = alloc_tractor_id(&mut next_tr_num, &mut existing_ids);
-
-                new_children.push(XmlNode::Element(pl));
-
-                let mut pl_b = XmlElement::with_attrs("playlist", vec![("id", pl_b_id.clone())]);
-                if is_audio {
-                    pl_b.set_prop("kdenlive:audio_track", "1");
-                }
-                new_children.push(XmlNode::Element(pl_b));
-
-                let mut st = XmlElement::with_attrs(
-                    "tractor",
-                    vec![
-                        ("id", st_id.clone()),
-                        ("in", "0".to_string()),
-                        ("out", out_str.clone()),
-                    ],
-                );
-                st.set_prop("kdenlive:track_name", track_name);
-                if is_audio {
-                    st.set_prop("kdenlive:audio_track", "1");
-                }
-                let hide = if is_audio { "video" } else { "audio" };
-                st.push_child(XmlElement::with_attrs(
-                    "track",
-                    vec![("hide", hide.to_string()), ("producer", pl_id.clone())],
-                ));
-                st.push_child(XmlElement::with_attrs(
-                    "track",
-                    vec![("hide", hide.to_string()), ("producer", pl_b_id)],
-                ));
-                if is_audio {
-                    for svc in ["volume", "panner", "audiolevel"] {
-                        let mut flt = XmlElement::with_attrs(
-                            "filter",
-                            vec![("id", format!("flt_{st_id}_{svc}"))],
-                        );
-                        flt.set_prop("mlt_service", svc);
-                        flt.set_prop("internal_added", "237");
-                        flt.set_prop("disable", "1");
-                        st.push_child(flt);
-                    }
-                }
-                new_children.push(XmlNode::Element(st));
-
-                let seq_track_idx = sub_tractors.len() + 1; // 0 is black_track
-                new_pl_to_seq_idx.insert(pl_id.clone(), seq_track_idx);
-                sub_tractors.push((st_id, pl_id, is_audio));
-            }
-        }
-
-        // Build main sequence tractor
-        let seq_id = alloc_tractor_id(&mut next_tr_num, &mut existing_ids);
-        let mut seq_tr = XmlElement::with_attrs(
-            "tractor",
-            vec![
-                ("id", seq_id.clone()),
-                ("in", "0".to_string()),
-                ("out", out_str.clone()),
-            ],
-        );
-        seq_tr.set_prop("kdenlive:uuid", seq_uuid.clone());
-        seq_tr.set_prop("kdenlive:clipname", "Sequence 1");
-        seq_tr.set_prop("kdenlive:id", "3");
-        seq_tr.set_prop("kdenlive:sequenceproperties.hasAudio", "1");
-        seq_tr.set_prop("kdenlive:sequenceproperties.hasVideo", "1");
-        seq_tr.set_prop(
-            "kdenlive:sequenceproperties.tracksCount",
-            sub_tractors.len().to_string(),
-        );
-        seq_tr.set_prop(
-            "kdenlive:sequenceproperties.activeTrack",
-            audio_count.to_string(),
-        );
-
-        seq_tr.push_child(XmlElement::with_attrs(
-            "track",
-            vec![("producer", "black_track".to_string())],
-        ));
-        for (st_id, _, _) in &sub_tractors {
-            seq_tr.push_child(XmlElement::with_attrs(
-                "track",
-                vec![("producer", st_id.clone())],
-            ));
-        }
-
-        // Re-attach remapped custom transitions BEFORE internal auto transitions
-        for mut ctr in custom_transitions {
-            for key in ["a_track", "b_track"] {
-                if let Some(old_num) = ctr.get_prop(key).and_then(|s| s.trim().parse::<usize>().ok())
-                {
-                    if let Some(pl_id) = old_idx_to_pl.get(&old_num) {
-                        if let Some(&new_num) = new_pl_to_seq_idx.get(pl_id) {
-                            ctr.set_prop(key, new_num.to_string());
-                        }
-                    }
-                }
-            }
-            seq_tr.push_child(ctr);
-        }
-
-        for (i, (_, _, is_audio)) in sub_tractors.iter().enumerate() {
-            let b_idx = i + 1;
-            let mut tr = XmlElement::with_attrs(
-                "transition",
-                vec![("id", format!("auto_seq_tr_{b_idx}"))],
-            );
-            tr.set_prop("a_track", "0");
-            tr.set_prop("b_track", b_idx.to_string());
-            tr.set_prop("always_active", "1");
-            tr.set_prop("internal_added", "237");
-            if *is_audio {
-                tr.set_prop("mlt_service", "mix");
-                tr.set_prop("sum", "1");
-            } else {
-                tr.set_prop("mlt_service", "qtblend");
-                tr.set_prop("compositing", "0");
-                tr.set_prop("distort", "0");
-                tr.set_prop("rotate_center", "0");
-            }
-            seq_tr.push_child(tr);
-        }
-
-        for f in extra_tractor_filters {
-            seq_tr.push_child(f);
-        }
-        new_children.push(XmlNode::Element(seq_tr));
-
-        // Rebuild main_bin AFTER sequence tractor and register sequence entry + activetimeline
-        let mut main_bin = old_main_bin.unwrap_or_else(|| {
-            XmlElement::with_attrs("playlist", vec![("id", "main_bin".to_string())])
-        });
-        main_bin.set_prop("kdenlive:docproperties.activetimeline", seq_uuid.clone());
-        main_bin.set_prop("kdenlive:docproperties.opensequences", seq_uuid);
-        main_bin.set_prop("kdenlive:docproperties.sequenceFolder", "2");
-        main_bin.set_prop("kdenlive:docproperties.version", "1.1");
-        main_bin.push_child(XmlElement::with_attrs(
-            "entry",
-            vec![
-                ("producer", seq_id.clone()),
-                ("in", "0".to_string()),
-                ("out", out_str.clone()),
-            ],
-        ));
-        new_children.push(XmlNode::Element(main_bin));
-
-        // Outer projectTractor wrapping the active sequence
-        let mut proj_tr = XmlElement::with_attrs(
-            "tractor",
-            vec![
-                ("id", "main_tractor".to_string()),
-                ("in", "0".to_string()),
-                ("out", out_str.clone()),
-            ],
-        );
-        proj_tr.set_prop("kdenlive:projectTractor", "1");
-        proj_tr.push_child(XmlElement::with_attrs(
-            "track",
-            vec![
-                ("producer", seq_id),
-                ("in", "0".to_string()),
-                ("out", out_str),
-            ],
-        ));
-        new_children.push(XmlNode::Element(proj_tr));
-
-        self.root.set_attr("producer", "main_bin");
-        self.root.children = new_children;
-        true
     }
 }
 

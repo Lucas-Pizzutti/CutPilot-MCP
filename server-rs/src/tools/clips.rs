@@ -4,8 +4,8 @@ use crate::media::{detect_silence, is_image_ext, probe_media};
 use crate::mlt::{norm_path, MltProject, XmlElement, XmlNode};
 use crate::phase2::{capture_entry_fingerprint, find_linked_targets};
 use crate::timecode::{
-    exclusive_end_to_inclusive_out, frames_to_seconds, parse_time_value, parse_xml_frame,
-    seconds_to_frames, seconds_to_tc,
+    exclusive_end_to_inclusive_out, frames_to_seconds, parse_time_value, seconds_to_frames,
+    seconds_to_tc,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -99,131 +99,34 @@ pub(crate) fn append_clip_entry(
         )));
     }
     let fps = proj.fps();
-    let in_f = seconds_to_frames(in_s, fps);
-    let out_f = exclusive_end_to_inclusive_out(in_f, out_s, fps);
-    let clip_len_f = out_f.saturating_sub(in_f) + 1;
-    let _ = proj.ensure_image_producer_min_out(producer_id, out_f);
-    let in_str = in_f.to_string();
-    let out_str = out_f.to_string();
-
-    // Walk existing playlist items with exact frame ranges so we can insert into free
-    // internal <blank> gaps without shifting any existing <entry> or pushing to the end.
-    let (items, cur_dur_f): (Vec<(usize, bool, u64, u64)>, u64) = {
-        let pl = proj
-            .root
-            .find_child_with_attr("playlist", "id", pl_id)
-            .ok_or_else(|| AppError::not_found(format!("Playlist '{pl_id}' não encontrada.")))?;
-        let mut cursor = 0u64;
-        let mut list = Vec::new();
-        for raw_idx in pl.playlist_item_indices() {
-            if let Some(XmlNode::Element(el)) = pl.children.get(raw_idx) {
-                let len_f = if el.name == "blank" {
-                    el.attr("length")
-                        .map(|s| parse_xml_frame(s, fps))
-                        .unwrap_or(0)
-                } else {
-                    let (i, o) = proj.entry_frame_range(el);
-                    o.saturating_sub(i) + 1
-                };
-                list.push((raw_idx, el.name == "blank", cursor, cursor + len_f));
-                cursor += len_f;
-            }
-        }
-        (list, cursor)
-    };
-
-    let make_entry = || {
-        XmlElement::with_attrs(
-            "entry",
-            vec![
-                ("producer", producer_id.to_string()),
-                ("in", in_str.clone()),
-                ("out", out_str.clone()),
-            ],
-        )
-    };
-
-    if let Some(pos) = position_s {
-        let req_start_f = seconds_to_frames(pos.max(0.0), fps);
-        let req_end_f = req_start_f + clip_len_f;
-
-        if req_start_f < cur_dur_f {
-            let overlaps_entry = items
-                .iter()
-                .any(|&(_, is_blank, s, e)| !is_blank && s < req_end_f && e > req_start_f);
-
-            if !overlaps_entry {
-                // Collect every <blank> intersecting [req_start_f, req_end_f)
-                let hit_blanks: Vec<(usize, u64, u64)> = items
-                    .iter()
-                    .filter_map(|&(raw_idx, is_blank, s, e)| {
-                        (is_blank && s < req_end_f && e > req_start_f).then_some((raw_idx, s, e))
-                    })
-                    .collect();
-
-                if let (Some(&(_, first_s, _)), Some(&(_, _, last_e))) =
-                    (hit_blanks.first(), hit_blanks.last())
-                {
-                    let insert_at = hit_blanks[0].0;
-                    let mut replacement: Vec<XmlNode> = Vec::with_capacity(3);
-                    if req_start_f > first_s {
-                        replacement.push(XmlNode::Element(XmlElement::with_attrs(
-                            "blank",
-                            vec![("length", (req_start_f - first_s).to_string())],
-                        )));
-                    }
-                    let entry_offset = replacement.len();
-                    replacement.push(XmlNode::Element(make_entry()));
-                    if last_e > req_end_f {
-                        replacement.push(XmlNode::Element(XmlElement::with_attrs(
-                            "blank",
-                            vec![("length", (last_e - req_end_f).to_string())],
-                        )));
-                    }
-
-                    let pl = proj.playlist_mut(pl_id)?;
-                    for &(raw_idx, _, _) in hit_blanks.iter().rev() {
-                        pl.children.remove(raw_idx);
-                    }
-                    pl.children.splice(insert_at..insert_at, replacement);
-                    let target_raw = insert_at + entry_offset;
-                    let entry_index = pl
-                        .playlist_item_indices()
-                        .iter()
-                        .position(|&r| r == target_raw)
-                        .unwrap_or(0);
-                    return Ok((
-                        entry_index,
-                        in_str,
-                        out_str,
-                        frames_to_seconds(req_start_f, fps),
-                        false,
-                    ));
-                }
-            }
-        }
-    }
-
-    let cur_dur = frames_to_seconds(cur_dur_f, fps);
+    let cur_dur = proj.playlist_duration(pl_id);
     let mut actual_start_s = cur_dur;
     let mut position_adjusted = false;
-    {
-        let pl = proj.playlist_mut(pl_id)?;
-        if let Some(pos) = position_s {
-            if pos > cur_dur + 0.001 {
-                let blank_frames = seconds_to_frames(pos - cur_dur, fps).max(1);
-                pl.push_child(XmlElement::with_attrs(
-                    "blank",
-                    vec![("length", blank_frames.to_string())],
-                ));
-                actual_start_s = cur_dur + frames_to_seconds(blank_frames, fps);
-            } else if pos + 0.001 < cur_dur {
-                position_adjusted = true;
-            }
-        }
-        pl.push_child(make_entry());
-    }
     let pl = proj.playlist_mut(pl_id)?;
+    if let Some(pos) = position_s {
+        if pos > cur_dur + 0.001 {
+            let blank_frames = seconds_to_frames(pos - cur_dur, fps).max(1);
+            pl.push_child(XmlElement::with_attrs(
+                "blank",
+                vec![("length", blank_frames.to_string())],
+            ));
+            actual_start_s = cur_dur + frames_to_seconds(blank_frames, fps);
+        } else if pos + 0.001 < cur_dur {
+            position_adjusted = true;
+        }
+    }
+    let in_f = seconds_to_frames(in_s, fps);
+    let out_f = exclusive_end_to_inclusive_out(in_f, out_s, fps);
+    let in_str = in_f.to_string();
+    let out_str = out_f.to_string();
+    pl.push_child(XmlElement::with_attrs(
+        "entry",
+        vec![
+            ("producer", producer_id.to_string()),
+            ("in", in_str.clone()),
+            ("out", out_str.clone()),
+        ],
+    ));
     let entry_index = pl.playlist_item_indices().len().saturating_sub(1);
     Ok((
         entry_index,
@@ -289,18 +192,10 @@ fn trim_single_entry(
         cur_out_f
     };
 
-    let prod_id_for_expand = {
-        let pl = proj.playlist_mut(pl_id)?;
-        let mut pid = None;
-        if let Some(XmlNode::Element(el)) = pl.children.get_mut(raw_idx) {
-            pid = el.attr("producer").map(String::from);
-            el.set_attr("in", in_f.to_string());
-            el.set_attr("out", out_f.to_string());
-        }
-        pid
-    };
-    if let Some(ref pid) = prod_id_for_expand {
-        let _ = proj.ensure_image_producer_min_out(pid, out_f);
+    let pl = proj.playlist_mut(pl_id)?;
+    if let Some(XmlNode::Element(el)) = pl.children.get_mut(raw_idx) {
+        el.set_attr("in", in_f.to_string());
+        el.set_attr("out", out_f.to_string());
     }
     let dur_s = frames_to_seconds(out_f.saturating_sub(in_f) + 1, fps);
     Ok(json!({
@@ -671,7 +566,6 @@ pub(super) fn auto_cut_silence(proj: &mut MltProject, args: &Value) -> AppResult
     let padding_s = opt_f64(args, "padding_s", 0.08);
     let also_audio_track = opt_str(args, "also_audio_track");
     let replace_track = opt_bool(args, "replace_track", true);
-    let micro_fade_ms = opt_f64(args, "micro_fade_ms", 0.0).clamp(0.0, 500.0);
 
     let analysis = detect_silence(media_path, noise_db, min_duration, padding_s)?;
     let segments = analysis
@@ -700,43 +594,16 @@ pub(super) fn auto_cut_silence(proj: &mut MltProject, args: &Value) -> AppResult
         }
     }
 
-    let fade_s = micro_fade_ms / 1000.0;
-    let primary_is_audio = proj.is_track_audio(&pl_id);
     let mut added = 0usize;
-    let mut micro_fades_applied = 0usize;
     for seg in &segments {
         let st = seg.get("start_s").and_then(Value::as_f64).unwrap_or(0.0);
         let en = seg.get("end_s").and_then(Value::as_f64).unwrap_or(0.0);
         if en <= st + 0.05 {
             continue;
         }
-        let (v_idx, _, _, _, _) = append_clip_entry(proj, &pl_id, &pid, st, en, None)?;
-        if fade_s > 0.001 && primary_is_audio {
-            let f_args = json!({
-                "track": pl_id,
-                "entry_index": v_idx,
-                "kind": "audio",
-                "fade_in_s": fade_s,
-                "fade_out_s": fade_s,
-            });
-            if crate::phase2::add_fade_op(proj, &f_args).is_ok() {
-                micro_fades_applied += 1;
-            }
-        }
+        append_clip_entry(proj, &pl_id, &pid, st, en, None)?;
         if let Some(ref aid) = a_pl_id {
-            let (a_idx, _, _, _, _) = append_clip_entry(proj, aid, &pid, st, en, None)?;
-            if fade_s > 0.001 {
-                let f_args = json!({
-                    "track": aid,
-                    "entry_index": a_idx,
-                    "kind": "audio",
-                    "fade_in_s": fade_s,
-                    "fade_out_s": fade_s,
-                });
-                if crate::phase2::add_fade_op(proj, &f_args).is_ok() {
-                    micro_fades_applied += 1;
-                }
-            }
+            append_clip_entry(proj, aid, &pid, st, en, None)?;
         }
         added += 1;
     }
@@ -749,8 +616,6 @@ pub(super) fn auto_cut_silence(proj: &mut MltProject, args: &Value) -> AppResult
         "replace_track": replace_track,
         "cleared_items": cleared_items,
         "clips_added": added,
-        "micro_fade_ms": micro_fade_ms,
-        "micro_fades_applied": micro_fades_applied,
         "original_duration_s": analysis.get("total_duration_s"),
         "kept_speech_duration_s": analysis.get("kept_speech_duration_s"),
         "removed_duration_s": analysis.get("removed_duration_s"),

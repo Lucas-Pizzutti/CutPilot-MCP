@@ -116,14 +116,7 @@ pub(super) fn render_preview(args: &Value) -> AppResult<Value> {
     let proj = MltProject::load(proj_path)?;
     let fps = proj.fps();
     let time_s = parse_time_value(args.get("time_tc"), fps);
-    let out_path = req_str(args, "output_path")?;
-    if opt_bool(args, "compare_raw", false) {
-        let split = opt_f64(args, "split_position", 0.5);
-        return crate::phase4_utils::render_preview_compare_raw(
-            &proj, proj_path, out_path, time_s, fps, split,
-        );
-    }
-    crate::media::render_preview(proj_path, out_path, time_s, fps)
+    crate::media::render_preview(proj_path, req_str(args, "output_path")?, time_s, fps)
 }
 
 pub(super) fn generate_filmstrip(args: &Value) -> AppResult<Value> {
@@ -159,7 +152,6 @@ pub(super) fn export_video(args: &Value) -> AppResult<Value> {
         out_s,
         fps,
         total_dur,
-        opt_str(args,"soft_sub_track"),
     )
 }
 

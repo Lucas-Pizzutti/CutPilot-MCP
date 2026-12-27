@@ -743,55 +743,10 @@ pub fn add_fade_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
     let track = opt_str(args, "track").unwrap_or("V1");
     let pl_id = proj.resolve_track_id(track)?;
     let entry_idx_opt = args.get("entry_index").and_then(Value::as_u64).map(|v| v as usize);
-    let all_clips = opt_bool(args, "all_clips", false);
     let fade_in_s = opt_f64(args, "fade_in_s", 0.0).max(0.0);
     let fade_out_s = opt_f64(args, "fade_out_s", 0.0).max(0.0);
     if fade_in_s <= 0.001 && fade_out_s <= 0.001 {
         return Err(AppError::invalid_arg("Informe fade_in_s > 0 e/ou fade_out_s > 0."));
-    }
-
-    if all_clips && entry_idx_opt.is_none() {
-        let clip_indices: Vec<usize> = {
-            let pl = proj
-                .root
-                .find_child_with_attr("playlist", "id", &pl_id)
-                .ok_or_else(|| AppError::not_found(format!("Playlist '{pl_id}' não encontrada.")))?;
-            pl.playlist_item_indices()
-                .into_iter()
-                .enumerate()
-                .filter_map(|(item_idx, raw_idx)| match pl.children.get(raw_idx) {
-                    Some(XmlNode::Element(el)) if el.name == "entry" => Some(item_idx),
-                    _ => None,
-                })
-                .collect()
-        };
-        if clip_indices.is_empty() {
-            return Err(AppError::invalid_arg(format!(
-                "Faixa '{pl_id}' não possui clipes ('entry') para aplicar fade."
-            )));
-        }
-        let mut applied = Vec::with_capacity(clip_indices.len());
-        for idx in clip_indices {
-            let mut single = args.clone();
-            if let Some(obj) = single.as_object_mut() {
-                obj.insert("entry_index".to_string(), json!(idx));
-                obj.insert("all_clips".to_string(), json!(false));
-            }
-            let r = add_fade_op(proj, &single)?;
-            applied.push(json!({
-                "entry_index": idx,
-                "filter_id": r.get("filter_id"),
-            }));
-        }
-        return Ok(json!({
-            "status": "fades_added_all_clips",
-            "track": pl_id,
-            "all_clips": true,
-            "clips_updated": applied.len(),
-            "fade_in_s": fade_in_s,
-            "fade_out_s": fade_out_s,
-            "applied": applied,
-        }));
     }
 
     let is_audio_track = proj.is_track_audio(&pl_id);
@@ -1337,14 +1292,12 @@ pub fn phase2_tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "kdenlive_batch_edit",
-            "description": "Executa múltiplas operações de edição no mesmo projeto .kdenlive em uma única transação atômica em memória (1 leitura, 1 save; rollback total em caso de erro; suporta dry_run=true e expected_mtime_ms anti-conflito).",
+            "description": "Executa múltiplas operações de edição no mesmo projeto .kdenlive em uma única transação atômica em memória (1 leitura, 1 save; rollback total em caso de erro).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project_path": { "type": "string" },
                     "stop_on_error": { "type": "boolean", "default": true, "description": "Se true (padrão), qualquer erro aborta e não salva nada no disco (rollback)." },
-                    "dry_run": { "type": "boolean", "default": false, "description": "Se true, simula todas as operações em memória e retorna o delta de duração sem salvar no disco." },
-                    "expected_mtime_ms": { "type": "integer", "description": "Opcional: mtime_ms obtido em kdenlive_inspect_project para abortar se o arquivo foi alterado externamente (ex.: GUI do Kdenlive)." },
                     "operations": {
                         "type": "array",
                         "items": {
@@ -1460,14 +1413,13 @@ pub fn phase2_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "kdenlive_add_fade",
-            "description": "Aplica fade-in e/ou fade-out de vídeo (brightness) ou áudio (volume) em 1 chamada, com frames exatos relativos ao clipe, faixa ou a todos os clipes da faixa (all_clips=true para micro-fades anti-clique).",
+            "description": "Aplica fade-in e/ou fade-out de vídeo (brightness) ou áudio (volume) em 1 chamada, com frames exatos relativos ao clipe ou faixa.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project_path": { "type": "string" },
                     "track": { "type": "string", "default": "V1" },
                     "entry_index": { "type": "integer" },
-                    "all_clips": { "type": "boolean", "default": false, "description": "Se true (sem entry_index), aplica o fade individualmente em cada clipe ('entry') da faixa." },
                     "kind": { "type": "string", "enum": ["video", "audio"], "description": "'video' ou 'audio' (auto-detectado pelo tipo da faixa se omitido)." },
                     "fade_in_s": { "type": "number", "default": 0.0 },
                     "fade_out_s": { "type": "number", "default": 0.0 },

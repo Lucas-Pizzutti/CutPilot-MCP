@@ -267,19 +267,7 @@ pub(super) fn batch_edit(args: &Value) -> AppResult<Value> {
         return Err(AppError::invalid_arg("Lista 'operations' vazia."));
     }
     let stop_on_error = opt_bool(args, "stop_on_error", true);
-    let dry_run = opt_bool(args, "dry_run", false);
-    if let Some(expected_mtime) = args.get("expected_mtime_ms").and_then(Value::as_u64) {
-        if let Some(actual_mtime) = MltProject::file_mtime_ms(Path::new(proj_path)) {
-            if actual_mtime != expected_mtime as u128 {
-                return Err(AppError::process(format!(
-                    "Conflito de concorrência: '{proj_path}' foi modificado externamente (expected_mtime_ms={expected_mtime}, atual={actual_mtime})."
-                ))
-                .with_hint("Reinspecione o projeto com kdenlive_inspect_project (verifique se o Kdenlive GUI salvou alterações) antes de reaplicar o lote."));
-            }
-        }
-    }
     let mut proj = MltProject::load(proj_path)?;
-    let before_duration_s = proj.total_duration_seconds();
     let mut results: Vec<Value> = Vec::with_capacity(ops.len());
     let mut failed_count = 0usize;
 
@@ -325,38 +313,14 @@ pub(super) fn batch_edit(args: &Value) -> AppResult<Value> {
         }
     }
 
-    if dry_run {
-        let after_duration_s = proj.update_timeline_length();
-        let delta_s = after_duration_s - before_duration_s;
-        return Ok(json!({
-            "status": "batch_dry_run",
-            "dry_run": true,
-            "saved": false,
-            "project_path": norm_path(Path::new(proj_path)),
-            "operations_total": ops.len(),
-            "operations_succeeded": ops.len() - failed_count,
-            "operations_failed": failed_count,
-            "before_duration_s": (before_duration_s * 1000.0).round() / 1000.0,
-            "after_duration_s": (after_duration_s * 1000.0).round() / 1000.0,
-            "delta_duration_s": (delta_s * 1000.0).round() / 1000.0,
-            "timeline_duration_s": (after_duration_s * 1000.0).round() / 1000.0,
-            "results": results,
-        }));
-    }
-
     let total_dur = proj.save()?;
     Ok(json!({
         "status": "batch_complete",
-        "dry_run": false,
-        "saved": true,
         "project_path": norm_path(Path::new(proj_path)),
         "operations_total": ops.len(),
         "operations_succeeded": ops.len() - failed_count,
         "operations_failed": failed_count,
-        "before_duration_s": (before_duration_s * 1000.0).round() / 1000.0,
         "timeline_duration_s": (total_dur * 1000.0).round() / 1000.0,
-        "delta_duration_s": ((total_dur - before_duration_s) * 1000.0).round() / 1000.0,
-        "file_mtime_ms": MltProject::file_mtime_ms(Path::new(proj_path)),
         "results": results,
     }))
 }

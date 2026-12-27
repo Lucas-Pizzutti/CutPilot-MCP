@@ -1,10 +1,10 @@
-# Kdenlive-MCP v0.14.0 reference
+# Kdenlive-MCP v0.12.0 reference
 
 Regenerate from the repository root with `cargo run --quiet --manifest-path server-rs/Cargo.toml -- --dump-catalog > docs/TOOLS.md`.
 
 Descriptions and schemas come directly from the MCP server.
 
-## Tools (130)
+## Tools (110)
 
 ### `kdenlive_check_environment`
 
@@ -310,7 +310,7 @@ Parameters (required in **bold**) — `duration_seconds`, **`media_path`**, `pro
 
 Detecta silêncios e segmentos de fala (com padding configurável) via ffmpeg silencedetect.
 
-Parameters (required in **bold**) — **`media_path`**, `micro_fade_ms`, `min_duration`, `noise_db`, `padding_s`
+Parameters (required in **bold**) — **`media_path`**, `min_duration`, `noise_db`, `padding_s`
 
 <details><summary>Input schema</summary>
 
@@ -319,13 +319,6 @@ Parameters (required in **bold**) — **`media_path`**, `micro_fade_ms`, `min_du
   "properties": {
     "media_path": {
       "type": "string"
-    },
-    "micro_fade_ms": {
-      "default": 0.0,
-      "description": "Opcional: duração em milissegundos (ex.: 20) de micro-fade-in/out em cada corte de áudio para eliminar cliques/estalos.",
-      "maximum": 500.0,
-      "minimum": 0.0,
-      "type": "number"
     },
     "min_duration": {
       "default": 0.5,
@@ -760,7 +753,7 @@ Parameters (required in **bold**) — `at_index`, **`duration`**, **`project_pat
 
 Detecta silêncios no vídeo e monta automaticamente a timeline já cortada apenas com os segmentos de fala.
 
-Parameters (required in **bold**) — `also_audio_track`, **`media_path`**, `micro_fade_ms`, `min_duration`, `noise_db`, `padding_s`, **`project_path`**, `replace_track`, `track`
+Parameters (required in **bold**) — `also_audio_track`, **`media_path`**, `min_duration`, `noise_db`, `padding_s`, **`project_path`**, `replace_track`, `track`
 
 <details><summary>Input schema</summary>
 
@@ -772,13 +765,6 @@ Parameters (required in **bold**) — `also_audio_track`, **`media_path`**, `mic
     },
     "media_path": {
       "type": "string"
-    },
-    "micro_fade_ms": {
-      "default": 0.0,
-      "description": "Opcional: duração em milissegundos (ex.: 20) de micro-fade-in/out em cada corte de áudio para eliminar cliques/estalos.",
-      "maximum": 500.0,
-      "minimum": 0.0,
-      "type": "number"
     },
     "min_duration": {
       "default": 0.5,
@@ -1278,18 +1264,13 @@ Parameters (required in **bold**) — `format`, **`media_path`**, `mono`, **`out
 
 Renderiza um frame PNG de pré-visualização da timeline do projeto usando melt (opcionalmente retornando imagem inline em base64 com return_image=true).
 
-Parameters (required in **bold**) — `compare_raw`, **`output_path`**, **`project_path`**, `return_image`, `split_position`, `time_tc`
+Parameters (required in **bold**) — **`output_path`**, **`project_path`**, `return_image`, `time_tc`
 
 <details><summary>Input schema</summary>
 
 ```json
 {
   "properties": {
-    "compare_raw": {
-      "default": false,
-      "description": "Se true, renderiza comparação dividida Antes (esquerda, sem filtros) vs. Depois (direita, com filtros/grade).",
-      "type": "boolean"
-    },
     "output_path": {
       "type": "string"
     },
@@ -1300,13 +1281,6 @@ Parameters (required in **bold**) — `compare_raw`, **`output_path`**, **`proje
       "default": false,
       "description": "Quando true, inclui também a imagem renderizada inline em base64 (type='image', até 4 MB) na resposta MCP.",
       "type": "boolean"
-    },
-    "split_position": {
-      "default": 0.5,
-      "description": "Posição horizontal da linha divisória quando compare_raw=true (padrão: 0.5).",
-      "maximum": 0.9,
-      "minimum": 0.1,
-      "type": "number"
     },
     "time_tc": {
       "default": 0,
@@ -1379,7 +1353,7 @@ Parameters (required in **bold**) — `cols`, **`media_path`**, **`output_path`*
 
 Exporta o projeto .kdenlive via melt com preset e aceleração automática de GPU (Intel QSV / NVENC / AMF / Linux VAAPI / macOS VideoToolbox) + fallback CPU, progresso em tempo real e suporte a intervalo parcial (in_tc/out_tc).
 
-Parameters (required in **bold**) — `acodec`, `audio_bitrate`, `crf`, `encoder_preset`, `hw_accel`, `in_tc`, `out_tc`, **`output_path`**, `pix_fmt`, `preset`, **`project_path`**, `soft_sub_track`, `vcodec`
+Parameters (required in **bold**) — `acodec`, `audio_bitrate`, `crf`, `encoder_preset`, `hw_accel`, `in_tc`, `out_tc`, **`output_path`**, `pix_fmt`, `preset`, **`project_path`**, `vcodec`
 
 <details><summary>Input schema</summary>
 
@@ -1446,10 +1420,6 @@ Parameters (required in **bold**) — `acodec`, `audio_bitrate`, `crf`, `encoder
       "type": "string"
     },
     "project_path": {
-      "type": "string"
-    },
-    "soft_sub_track": {
-      "description": "Caminho de arquivo SRT ou ASS separado para muxing.",
       "type": "string"
     },
     "vcodec": {
@@ -2357,24 +2327,15 @@ Parameters (required in **bold**) — `assets_dir`, `audio_to_track`, `from_trac
 
 ### `kdenlive_batch_edit`
 
-Executa múltiplas operações de edição no mesmo projeto .kdenlive em uma única transação atômica em memória (1 leitura, 1 save; rollback total em caso de erro; suporta dry_run=true e expected_mtime_ms anti-conflito).
+Executa múltiplas operações de edição no mesmo projeto .kdenlive em uma única transação atômica em memória (1 leitura, 1 save; rollback total em caso de erro).
 
-Parameters (required in **bold**) — `dry_run`, `expected_mtime_ms`, **`operations`**, **`project_path`**, `stop_on_error`
+Parameters (required in **bold**) — **`operations`**, **`project_path`**, `stop_on_error`
 
 <details><summary>Input schema</summary>
 
 ```json
 {
   "properties": {
-    "dry_run": {
-      "default": false,
-      "description": "Se true, simula todas as operações em memória e retorna o delta de duração sem salvar no disco.",
-      "type": "boolean"
-    },
-    "expected_mtime_ms": {
-      "description": "Opcional: mtime_ms obtido em kdenlive_inspect_project para abortar se o arquivo foi alterado externamente (ex.: GUI do Kdenlive).",
-      "type": "integer"
-    },
     "operations": {
       "items": {
         "properties": {
@@ -2711,20 +2672,15 @@ Parameters (required in **bold**) — `bg_color`, `color`, `font_family`, `font_
 
 ### `kdenlive_add_fade`
 
-Aplica fade-in e/ou fade-out de vídeo (brightness) ou áudio (volume) em 1 chamada, com frames exatos relativos ao clipe, faixa ou a todos os clipes da faixa (all_clips=true para micro-fades anti-clique).
+Aplica fade-in e/ou fade-out de vídeo (brightness) ou áudio (volume) em 1 chamada, com frames exatos relativos ao clipe ou faixa.
 
-Parameters (required in **bold**) — `all_clips`, `entry_index`, `fade_in_s`, `fade_out_s`, `kind`, `peak_level`, **`project_path`**, `track`
+Parameters (required in **bold**) — `entry_index`, `fade_in_s`, `fade_out_s`, `kind`, `peak_level`, **`project_path`**, `track`
 
 <details><summary>Input schema</summary>
 
 ```json
 {
   "properties": {
-    "all_clips": {
-      "default": false,
-      "description": "Se true (sem entry_index), aplica o fade individualmente em cada clipe ('entry') da faixa.",
-      "type": "boolean"
-    },
     "entry_index": {
       "type": "integer"
     },
@@ -2999,40 +2955,6 @@ Parameters (required in **bold**) — **`project_path`**, `snapshot_id`, `steps`
 
 </details>
 
-### `kdenlive_redo`
-
-Refaz uma ou mais edições desfeitas por kdenlive_undo restaurando o backup salvo em .<projeto>.kdenlive.history/.redo/ (empilhando o estado atual de volta em .history/ para permitir desfazer novamente).
-
-Parameters (required in **bold**) — **`project_path`**, `snapshot_id`, `steps`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "project_path": {
-      "type": "string"
-    },
-    "snapshot_id": {
-      "description": "ID específico de redo_snapshots retornado por kdenlive_list_snapshots (opcional; se omitido, usa steps).",
-      "type": "string"
-    },
-    "steps": {
-      "default": 1,
-      "description": "Quantas edições refazer (padrão: 1).",
-      "minimum": 1,
-      "type": "integer"
-    }
-  },
-  "required": [
-    "project_path"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
 ### `kdenlive_list_snapshots`
 
 Lista os snapshots automáticos de histórico (.kdenlive.history/) disponíveis para um projeto, ordenados do mais recente para o mais antigo.
@@ -3186,9 +3108,9 @@ Parameters (required in **bold**) — `blend`, `despill`, `despill_mix`, `despil
 
 ### `kdenlive_add_styled_subtitles`
 
-Converte um arquivo .srt em legendas .ass estilizadas (estilo Reels/Shorts/Cinema/Karaoke) com PlayResX/PlayResY do projeto e aplica avfilter.ass ou gera faixa separada com soft_sub_track=true.
+Converte um arquivo .srt em legendas .ass estilizadas (estilo Reels/Shorts/Cinema/Karaoke) com PlayResX/PlayResY do projeto e aplica o filtro avfilter.ass na faixa ou clipe alvo.
 
-Parameters (required in **bold**) — `alignment`, `ass_output_path`, `back_color`, `bold`, `border_style`, `entry_index`, `font_name`, `font_size`, `margin_l`, `margin_r`, `margin_v`, `max_chars_per_line`, `max_words_per_line`, `outline`, `outline_color`, `primary_color`, **`project_path`**, `secondary_color`, `secondary_position`, `secondary_srt_path`, `shadow`, `soft_sub_track`, `srt_output_path`, **`srt_path`**, `style_preset`, `track`, `uppercase`, `word_pop_scale`
+Parameters (required in **bold**) — `alignment`, `ass_output_path`, `back_color`, `bold`, `border_style`, `entry_index`, `font_name`, `font_size`, `margin_l`, `margin_r`, `margin_v`, `outline`, `outline_color`, `primary_color`, **`project_path`**, `secondary_color`, `shadow`, **`srt_path`**, `style_preset`, `track`, `uppercase`
 
 <details><summary>Input schema</summary>
 
@@ -3237,14 +3159,6 @@ Parameters (required in **bold**) — `alignment`, `ass_output_path`, `back_colo
     "margin_v": {
       "type": "integer"
     },
-    "max_chars_per_line": {
-      "minimum": 1,
-      "type": "integer"
-    },
-    "max_words_per_line": {
-      "minimum": 1,
-      "type": "integer"
-    },
     "outline": {
       "type": "number"
     },
@@ -3262,27 +3176,8 @@ Parameters (required in **bold**) — `alignment`, `ass_output_path`, `back_colo
       "description": "Cor secundária (usada no preset karaoke_highlight).",
       "type": "string"
     },
-    "secondary_position": {
-      "default": "above",
-      "enum": [
-        "above",
-        "below"
-      ],
-      "type": "string"
-    },
-    "secondary_srt_path": {
-      "type": "string"
-    },
     "shadow": {
       "type": "number"
-    },
-    "soft_sub_track": {
-      "description": "Gera ASS separado sem aplicar filtro. Passe o caminho retornado ao exportador.",
-      "type": "boolean"
-    },
-    "srt_output_path": {
-      "description": "Exporta o texto primário com as quebras solicitadas em outro SRT.",
-      "type": "string"
     },
     "srt_path": {
       "description": "Caminho do arquivo de legendas .srt.",
@@ -3305,12 +3200,6 @@ Parameters (required in **bold**) — `alignment`, `ass_output_path`, `back_colo
     "uppercase": {
       "default": false,
       "type": "boolean"
-    },
-    "word_pop_scale": {
-      "default": 1,
-      "maximum": 3,
-      "minimum": 1,
-      "type": "number"
     }
   },
   "required": [
@@ -5215,7 +5104,7 @@ Parameters (required in **bold**) — **`asset`**, `category`, `persistent`, `pr
 
 ### `kdenlive_fetch_asset`
 
-Busca ou baixa assets de provedores externos OFICIAIS e OPCIONAIS (desligados por padrão; requer opt-in em ~/.kdenlive-mcp/libraries.json). Onda 1 zero-auth: kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie. BYOK: pexels (photo/video), pixabay (video ou sfx com PIXABAY_AUDIO_CATALOG), freesound (prévias SFX). Repita category no download. Salva cache local + sidecar .meta.json de licença/créditos.
+Busca ou baixa assets de provedores externos OFICIAIS e OPCIONAIS (desligados por padrão; requer opt-in em ~/.kdenlive-mcp/libraries.json). Onda 1 zero-auth: kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie. Salva cache local + sidecar .meta.json de licença/créditos.
 
 Parameters (required in **bold**) — `action`, `allow_non_commercial`, `asset_id`, `category`, `limit`, **`provider`**, `query`, `stage_to_project`, `target_library`, `variant`
 
@@ -5258,10 +5147,7 @@ Parameters (required in **bold**) — `action`, `allow_non_commercial`, `asset_i
         "ambientcg",
         "fontsource",
         "openverse",
-        "noto_lottie",
-        "pexels",
-        "pixabay",
-        "freesound"
+        "noto_lottie"
       ],
       "type": "string"
     },
@@ -6174,24 +6060,14 @@ Parameters (required in **bold**) — `bands`, `bgcolor`, `color`, `color_end`, 
 
 ### `kdenlive_smart_reframe`
 
-Reenquadra vídeo para 9:16, 1:1, 4:5 ou 16:9 sem barras pretas, usando fundo desfocado (mode='blur_bg' via pillar_echo) ou corte/pan com foco animável (mode='crop_pan' via qtblend). Use track_subject com keyframes_xy ou tracking_json_path e update_project_profile=true para converter o projeto.
+Reenquadra vídeo para 9:16, 1:1, 4:5 ou 16:9 sem barras pretas, usando fundo desfocado (mode='blur_bg' via pillar_echo) ou corte/pan com foco animável (mode='crop_pan' via qtblend).
 
-Parameters (required in **bold**) — `blur`, `entry_index`, `focus_points`, `focus_x`, `focus_y`, `keyframes_xy`, `mode`, **`project_path`**, `smoothing`, **`target_aspect`**, `track`, `tracking_json_path`, `update_project_profile`, `zoom`
+Parameters (required in **bold**) — `blur`, `entry_index`, `focus_points`, `focus_x`, `focus_y`, `mode`, **`project_path`**, **`target_aspect`**, `track`, `update_project_profile`, `zoom`
 
 <details><summary>Input schema</summary>
 
 ```json
 {
-  "if": {
-    "properties": {
-      "mode": {
-        "const": "track_subject"
-      }
-    },
-    "required": [
-      "mode"
-    ]
-  },
   "properties": {
     "blur": {
       "default": 4.0,
@@ -6236,53 +6112,16 @@ Parameters (required in **bold**) — `blur`, `entry_index`, `focus_points`, `fo
       "default": 0.5,
       "type": "number"
     },
-    "keyframes_xy": {
-      "items": {
-        "properties": {
-          "time_s": {
-            "minimum": 0,
-            "type": "number"
-          },
-          "x": {
-            "maximum": 1,
-            "minimum": 0,
-            "type": "number"
-          },
-          "y": {
-            "maximum": 1,
-            "minimum": 0,
-            "type": "number"
-          }
-        },
-        "required": [
-          "time_s",
-          "x",
-          "y"
-        ],
-        "type": "object"
-      },
-      "minItems": 1,
-      "type": "array"
-    },
     "mode": {
       "default": "crop_pan",
       "enum": [
         "blur_bg",
-        "pillar_echo",
-        "crop_pan",
-        "track_subject"
+        "crop_pan"
       ],
       "type": "string"
     },
     "project_path": {
       "type": "string"
-    },
-    "smoothing": {
-      "default": 0.65,
-      "description": "Peso da posição anterior por amostra. 0 segue diretamente, 1 fixa a primeira posição.",
-      "maximum": 1,
-      "minimum": 0,
-      "type": "number"
     },
     "target_aspect": {
       "enum": [
@@ -6295,10 +6134,6 @@ Parameters (required in **bold**) — `blur`, `entry_index`, `focus_points`, `fo
     },
     "track": {
       "default": "V1",
-      "type": "string"
-    },
-    "tracking_json_path": {
-      "description": "JSON do tracker, tempo em segundos ou frame com fps e centro normalizado.",
       "type": "string"
     },
     "update_project_profile": {
@@ -6315,20 +6150,6 @@ Parameters (required in **bold**) — `blur`, `entry_index`, `focus_points`, `fo
     "project_path",
     "target_aspect"
   ],
-  "then": {
-    "oneOf": [
-      {
-        "required": [
-          "keyframes_xy"
-        ]
-      },
-      {
-        "required": [
-          "tracking_json_path"
-        ]
-      }
-    ]
-  },
   "type": "object"
 }
 ```
@@ -6896,137 +6717,6 @@ Parameters (required in **bold**) — `add_markers`, **`deck_path`**, `install_m
   "required": [
     "project_path",
     "deck_path"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_apply_film_emulation`
-
-Exporta filmcraft_path (.fcproj) ou usa media_path como fallback. Aplica halation e grain (0..1) com FFmpeg e reimporta.
-
-Parameters (required in **bold**) — `dry_run`, `filmcraft_path`, `grain`, `halation`, `install_mode`, `media_path`, `position_tc`, **`project_path`**, `track`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "dry_run": {
-      "type": "boolean"
-    },
-    "filmcraft_path": {
-      "type": "string"
-    },
-    "grain": {
-      "type": "number"
-    },
-    "halation": {
-      "type": "number"
-    },
-    "install_mode": {
-      "enum": [
-        "auto",
-        "installed",
-        "portable"
-      ],
-      "type": "string"
-    },
-    "media_path": {
-      "type": "string"
-    },
-    "position_tc": {
-      "oneOf": [
-        {
-          "type": "string"
-        },
-        {
-          "minimum": 0,
-          "type": "number"
-        }
-      ]
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "track": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "project_path"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_import_design_overlay`
-
-Exporta página DesignCraft ou artboard FigCraft como PNG RGBA em V2+.
-
-Parameters (required in **bold**) — `app`, `artboard`, **`design_path`**, `dry_run`, `duration_s`, `install_mode`, `page`, `position_tc`, **`project_path`**, `track`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "app": {
-      "enum": [
-        "auto",
-        "designcraft",
-        "figcraft"
-      ],
-      "type": "string"
-    },
-    "artboard": {
-      "type": "string"
-    },
-    "design_path": {
-      "type": "string"
-    },
-    "dry_run": {
-      "type": "boolean"
-    },
-    "duration_s": {
-      "type": "number"
-    },
-    "install_mode": {
-      "enum": [
-        "auto",
-        "installed",
-        "portable"
-      ],
-      "type": "string"
-    },
-    "page": {
-      "type": "integer"
-    },
-    "position_tc": {
-      "oneOf": [
-        {
-          "type": "string"
-        },
-        {
-          "minimum": 0,
-          "type": "number"
-        }
-      ]
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "track": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "project_path",
-    "design_path"
   ],
   "type": "object"
 }
@@ -7863,9 +7553,9 @@ Parameters (required in **bold**) — **`action`**, `audio_tracks`, `entry_index
 
 ### `kdenlive_batch_export`
 
-Renderiza vídeos, áudio, miniaturas e arquivos editoriais com validação e relatório por entrega. filename deve ser um nome simples. Para vários vídeos longos ou pesados, divida em chamadas separadas para evitar timeout do cliente MCP.
+Renderiza vídeos, áudio, miniaturas e arquivos editoriais com validação e relatório por entrega. filename deve ser um nome simples.
 
-Parameters (required in **bold**) — `base_name`, **`deliverables`**, `hw_accel`, **`output_dir`**, **`project_path`**, `soft_sub_track`, `stop_on_error`, `validate_first`
+Parameters (required in **bold**) — `base_name`, **`deliverables`**, `hw_accel`, **`output_dir`**, **`project_path`**, `stop_on_error`, `validate_first`
 
 <details><summary>Input schema</summary>
 
@@ -7949,10 +7639,6 @@ Parameters (required in **bold**) — `base_name`, **`deliverables`**, `hw_accel
             ],
             "type": "string"
           },
-          "soft_sub_track": {
-            "minLength": 1,
-            "type": "string"
-          },
           "time_tc": {
             "description": "Segundos ou HH:MM:SS.mmm. Fim exclusivo.",
             "oneOf": [
@@ -7995,10 +7681,6 @@ Parameters (required in **bold**) — `base_name`, **`deliverables`**, `hw_accel
       "minLength": 1,
       "type": "string"
     },
-    "soft_sub_track": {
-      "minLength": 1,
-      "type": "string"
-    },
     "stop_on_error": {
       "default": false,
       "type": "boolean"
@@ -8019,983 +7701,7 @@ Parameters (required in **bold**) — `base_name`, **`deliverables`**, `hw_accel
 
 </details>
 
-### `kdenlive_edit_by_transcript`
-
-Remove palavras e intervalos em sincronia, com fades de áudio.
-
-Parameters (required in **bold**) — `auto_link`, `dry_run`, `filler_words`, `linked_tracks`, `micro_fade_ms`, **`project_path`**, `remove_fillers`, `remove_ranges`, `track`, **`transcript_json_path`**
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "auto_link": {
-      "default": true,
-      "type": "boolean"
-    },
-    "dry_run": {
-      "type": "boolean"
-    },
-    "filler_words": {
-      "items": {
-        "minLength": 1,
-        "type": "string"
-      },
-      "minItems": 1,
-      "type": "array"
-    },
-    "linked_tracks": {
-      "items": {
-        "minLength": 1,
-        "type": "string"
-      },
-      "minItems": 1,
-      "type": "array"
-    },
-    "micro_fade_ms": {
-      "default": 25.0,
-      "minimum": 0,
-      "type": "number"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "remove_fillers": {
-      "type": "boolean"
-    },
-    "remove_ranges": {
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "end_s": {
-            "minimum": 0,
-            "type": "number"
-          },
-          "start_s": {
-            "minimum": 0,
-            "type": "number"
-          }
-        },
-        "required": [
-          "start_s",
-          "end_s"
-        ],
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "track": {
-      "default": "V1",
-      "type": "string"
-    },
-    "transcript_json_path": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "project_path",
-    "transcript_json_path"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_auto_switch_multicam`
-
-Alterna câmeras por energia de fala nas faixas pareadas.
-
-Parameters (required in **bold**) — **`audio_tracks`**, `both_speaking_wide`, `dry_run`, `l_cut_s`, `min_hold_s`, **`project_path`**, **`video_tracks`**, `wide_track`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "audio_tracks": {
-      "items": {
-        "minLength": 1,
-        "type": "string"
-      },
-      "minItems": 1,
-      "type": "array"
-    },
-    "both_speaking_wide": {
-      "type": "boolean"
-    },
-    "dry_run": {
-      "type": "boolean"
-    },
-    "l_cut_s": {
-      "default": 0.3,
-      "minimum": 0,
-      "type": "number"
-    },
-    "min_hold_s": {
-      "default": 2.5,
-      "minimum": 0,
-      "type": "number"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "video_tracks": {
-      "items": {
-        "minLength": 1,
-        "type": "string"
-      },
-      "minItems": 1,
-      "type": "array"
-    },
-    "wide_track": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "project_path",
-    "audio_tracks",
-    "video_tracks"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_add_jl_cut`
-
-Estende o áudio antes (J) ou depois (L) do vídeo.
-
-Parameters (required in **bold**) — **`audio_track`**, **`entry_index`**, **`kind`**, **`offset_s`**, **`project_path`**, **`track`**
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "audio_track": {
-      "type": "string"
-    },
-    "entry_index": {
-      "minimum": 0,
-      "type": "integer"
-    },
-    "kind": {
-      "enum": [
-        "j_cut",
-        "l_cut"
-      ],
-      "type": "string"
-    },
-    "offset_s": {
-      "minimum": 0,
-      "type": "number"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "track": {
-      "default": "V1",
-      "type": "string"
-    }
-  },
-  "required": [
-    "project_path",
-    "kind",
-    "offset_s",
-    "track",
-    "audio_track",
-    "entry_index"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_match_color`
-
-Aproxima luminância, temperatura e saturação de um quadro.
-
-Parameters (required in **bold**) — `dry_run`, **`entry_index`**, **`project_path`**, **`reference_path`**, `reference_s`, `strength`, `track`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "dry_run": {
-      "type": "boolean"
-    },
-    "entry_index": {
-      "minimum": 0,
-      "type": "integer"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "reference_path": {
-      "type": "string"
-    },
-    "reference_s": {
-      "minimum": 0,
-      "type": "number"
-    },
-    "strength": {
-      "maximum": 1,
-      "minimum": 0,
-      "type": "number"
-    },
-    "track": {
-      "default": "V1",
-      "type": "string"
-    }
-  },
-  "required": [
-    "project_path",
-    "reference_path",
-    "entry_index"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_assemble_on_beats`
-
-Monta mídia entre batidas consecutivas com fades nas pontas.
-
-Parameters (required in **bold**) — `audio_path`, `beat_times_s`, **`media_paths`**, `min_clip_s`, **`project_path`**, `track`, `transition_s`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "additionalProperties": false,
-  "oneOf": [
-    {
-      "required": [
-        "beat_times_s"
-      ]
-    },
-    {
-      "required": [
-        "audio_path"
-      ]
-    }
-  ],
-  "properties": {
-    "audio_path": {
-      "type": "string"
-    },
-    "beat_times_s": {
-      "items": {
-        "minimum": 0,
-        "type": "number"
-      },
-      "minItems": 1,
-      "type": "array"
-    },
-    "media_paths": {
-      "items": {
-        "minLength": 1,
-        "type": "string"
-      },
-      "minItems": 1,
-      "type": "array"
-    },
-    "min_clip_s": {
-      "minimum": 0,
-      "type": "number"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "track": {
-      "default": "V1",
-      "type": "string"
-    },
-    "transition_s": {
-      "minimum": 0,
-      "type": "number"
-    }
-  },
-  "required": [
-    "project_path",
-    "media_paths"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_add_mask`
-
-Spotlight em coordenadas normalizadas de centro e tamanho.
-
-Parameters (required in **bold**) — `dim_background`, `entry_index`, `height`, `invert`, **`project_path`**, **`shape`**, `softness`, `track`, `width`, `x`, `y`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "dim_background": {
-      "maximum": 1,
-      "minimum": 0,
-      "type": "number"
-    },
-    "entry_index": {
-      "minimum": 0,
-      "type": "integer"
-    },
-    "height": {
-      "maximum": 1,
-      "minimum": 0,
-      "type": "number"
-    },
-    "invert": {
-      "type": "boolean"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "shape": {
-      "enum": [
-        "circle",
-        "rect",
-        "vignette"
-      ],
-      "type": "string"
-    },
-    "softness": {
-      "maximum": 1,
-      "minimum": 0,
-      "type": "number"
-    },
-    "track": {
-      "default": "V1",
-      "type": "string"
-    },
-    "width": {
-      "maximum": 1,
-      "minimum": 0,
-      "type": "number"
-    },
-    "x": {
-      "maximum": 1,
-      "minimum": 0,
-      "type": "number"
-    },
-    "y": {
-      "maximum": 1,
-      "minimum": 0,
-      "type": "number"
-    }
-  },
-  "required": [
-    "project_path",
-    "shape"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_manage_brand_kit`
-
-Gerencia kits locais e aplica padrões ao projeto e LUT à faixa.
-
-Parameters (required in **bold**) — **`action`**, `id`, `kit`, `project_path`, `track`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "additionalProperties": false,
-  "oneOf": [
-    {
-      "properties": {
-        "action": {
-          "const": "list"
-        }
-      }
-    },
-    {
-      "properties": {
-        "action": {
-          "enum": [
-            "get",
-            "delete"
-          ]
-        }
-      },
-      "required": [
-        "id"
-      ]
-    },
-    {
-      "properties": {
-        "action": {
-          "const": "save"
-        }
-      },
-      "required": [
-        "id",
-        "kit"
-      ]
-    },
-    {
-      "properties": {
-        "action": {
-          "const": "apply"
-        }
-      },
-      "required": [
-        "id",
-        "project_path"
-      ]
-    }
-  ],
-  "properties": {
-    "action": {
-      "enum": [
-        "list",
-        "get",
-        "save",
-        "delete",
-        "apply"
-      ],
-      "type": "string"
-    },
-    "id": {
-      "pattern": "^[A-Za-z0-9_-]{1,64}$",
-      "type": "string"
-    },
-    "kit": {
-      "additionalProperties": false,
-      "minProperties": 1,
-      "properties": {
-        "ass_style": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "default_lut": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "font": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "lower_third": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "palette": {
-          "items": {
-            "pattern": "^#[a-fA-F0-9]{6}$",
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "target_lufs": {
-          "maximum": 0,
-          "minimum": -70,
-          "type": "number"
-        }
-      },
-      "type": "object"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "track": {
-      "default": "V1",
-      "type": "string"
-    }
-  },
-  "required": [
-    "action"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_detect_highlights`
-
-Ranqueia trechos sem sobreposição por fala, RMS e cortes. Padrões de 8 a 45 segundos.
-
-Parameters (required in **bold**) — `max_s`, **`media_path`**, `min_s`, `top_n`, **`transcript_json_path`**
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "max_s": {
-      "default": 45,
-      "exclusiveMinimum": 0,
-      "type": "number"
-    },
-    "media_path": {
-      "type": "string"
-    },
-    "min_s": {
-      "default": 8,
-      "exclusiveMinimum": 0,
-      "type": "number"
-    },
-    "top_n": {
-      "default": 5,
-      "maximum": 100,
-      "minimum": 1,
-      "type": "integer"
-    },
-    "transcript_json_path": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "transcript_json_path",
-    "media_path"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_suggest_broll`
-
-Pesquisa footage local por segmento. provider envia termos ao serviço habilitado. apply exige project_path e insere apenas arquivos locais sem áudio em V2.
-
-Parameters (required in **bold**) — `apply`, `library`, `project_path`, `provider`, `top_n`, **`transcript_json_path`**
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "if": {
-    "properties": {
-      "apply": {
-        "const": true
-      }
-    },
-    "required": [
-      "apply"
-    ]
-  },
-  "properties": {
-    "apply": {
-      "default": false,
-      "type": "boolean"
-    },
-    "library": {
-      "type": "string"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "provider": {
-      "enum": [
-        "pexels",
-        "pixabay"
-      ],
-      "type": "string"
-    },
-    "top_n": {
-      "default": 5,
-      "maximum": 100,
-      "minimum": 1,
-      "type": "integer"
-    },
-    "transcript_json_path": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "transcript_json_path"
-  ],
-  "then": {
-    "required": [
-      "project_path"
-    ]
-  },
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_close_gaps`
-
-Remove todas as lacunas (<blank>) de uma faixa fechando o espaço entre clipes (ripple), com suporte opcional a linked_tracks / auto_link para manter sincronia A/V.
-
-Parameters (required in **bold**) — `auto_link`, `linked_tracks`, `min_gap_s`, **`project_path`**, `track`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "auto_link": {
-      "default": false,
-      "description": "Se true, fecha lacunas também na faixa pareada de áudio/vídeo correspondente (ex.: V1 -> A1).",
-      "type": "boolean"
-    },
-    "linked_tracks": {
-      "description": "Lista explícita de faixas adicionais nas quais fechar lacunas juntas.",
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "min_gap_s": {
-      "default": 0.0,
-      "description": "Fecha apenas lacunas com duração >= min_gap_s (padrão: 0.0 = todas).",
-      "minimum": 0.0,
-      "type": "number"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "track": {
-      "default": "V1",
-      "type": "string"
-    }
-  },
-  "required": [
-    "project_path"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_copy_attributes`
-
-Copia filtros (cor, grade, transformação, efeitos) de um clipe referência para outros clipes da faixa destino (ou apenas clipes do mesmo producer_id).
-
-Parameters (required in **bold**) — **`project_path`**, `replace_existing`, `same_producer_only`, `services`, **`source_entry_index`**, `source_track`, `target_entry_indices`, `target_track`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "project_path": {
-      "type": "string"
-    },
-    "replace_existing": {
-      "default": false,
-      "description": "Se true, remove filtros existentes de mesmo mlt_service nos clipes destino antes de copiar.",
-      "type": "boolean"
-    },
-    "same_producer_only": {
-      "default": false,
-      "description": "Se true, copia apenas para clipes que usam o mesmo producer_id do clipe de origem.",
-      "type": "boolean"
-    },
-    "services": {
-      "description": "Lista opcional de mlt_service para copiar (se omitido, copia todos os filtros não-internos do clipe).",
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "source_entry_index": {
-      "minimum": 0,
-      "type": "integer"
-    },
-    "source_track": {
-      "default": "V1",
-      "type": "string"
-    },
-    "target_entry_indices": {
-      "description": "Índices específicos na faixa destino (se omitido, aplica a todos os clipes da faixa destino exceto o de origem).",
-      "items": {
-        "minimum": 0,
-        "type": "integer"
-      },
-      "type": "array"
-    },
-    "target_track": {
-      "description": "Faixa destino (padrão: mesma faixa de origem).",
-      "type": "string"
-    }
-  },
-  "required": [
-    "project_path",
-    "source_entry_index"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_diff_project`
-
-Compara um projeto .kdenlive contra outro arquivo .kdenlive ou contra um snapshot automático em .<projeto>.kdenlive.history/, retornando delta de duração, faixas, clipes, filtros e marcadores.
-
-Parameters (required in **bold**) — `other_project_path`, **`project_path`**, `snapshot_id`, `steps_back`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "other_project_path": {
-      "description": "Outro projeto .kdenlive para comparar como estado 'before' (alternativa a snapshot_id/steps_back).",
-      "type": "string"
-    },
-    "project_path": {
-      "description": "Projeto atual (estado 'after').",
-      "type": "string"
-    },
-    "snapshot_id": {
-      "description": "ID de snapshot de kdenlive_list_snapshots para usar como estado 'before'.",
-      "type": "string"
-    },
-    "steps_back": {
-      "default": 1,
-      "description": "Quantos snapshots voltar quando other_project_path e snapshot_id são omitidos (padrão: 1 = último snapshot).",
-      "minimum": 1,
-      "type": "integer"
-    }
-  },
-  "required": [
-    "project_path"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_clean_cache`
-
-Inspeciona e limpa caches associados a um projeto .kdenlive (motion_cache, history, redo, proxies, vfx_cache) com dry_run=true por padrão e relatório de MB liberáveis.
-
-Parameters (required in **bold**) — `categories`, `dry_run`, `keep_latest_snapshots`, **`project_path`**
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "categories": {
-      "description": "Categorias a limpar (padrão: ['all']).",
-      "items": {
-        "enum": [
-          "all",
-          "motion_cache",
-          "history",
-          "redo",
-          "proxies",
-          "vfx_cache"
-        ],
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "dry_run": {
-      "default": true,
-      "description": "Se true (padrão), apenas calcula o espaço liberável sem apagar arquivos.",
-      "type": "boolean"
-    },
-    "keep_latest_snapshots": {
-      "default": 5,
-      "description": "Quantos snapshots mais recentes preservar em .kdenlive.history/ (padrão: 5).",
-      "minimum": 0,
-      "type": "integer"
-    },
-    "project_path": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "project_path"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_open_timeline_ui`
-
-Abre o MCP App interativo Kdenlive Timeline Studio (inline no chat, painel lateral aux_pane ou sidebar global) com timeline multi-faixa, monitor melt com scrubbing, validação ao vivo e ações rápidas. Todos os parâmetros são opcionais.
-
-Parameters (required in **bold**) — `focus_time_s`, `project_path`, `search_dir`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "focus_time_s": {
-      "description": "Posição inicial opcional da agulha em segundos.",
-      "minimum": 0.0,
-      "type": "number"
-    },
-    "project_path": {
-      "description": "Caminho de um arquivo .kdenlive (opcional; se omitido, descobre projetos recentes automaticamente).",
-      "type": "string"
-    },
-    "search_dir": {
-      "description": "Diretório opcional para buscar arquivos .kdenlive.",
-      "type": "string"
-    }
-  },
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_ui_render_frame`
-
-App-only: renderiza um frame do projeto .kdenlive via melt (normal, split Antes/Depois ou scopes RGB) e retorna data_url para o monitor do MCP App.
-
-Parameters (required in **bold**) — `mode`, **`project_path`**, `split_position`, `time_tc`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "mode": {
-      "default": "normal",
-      "enum": [
-        "normal",
-        "compare_raw",
-        "scopes"
-      ],
-      "type": "string"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "split_position": {
-      "default": 0.5,
-      "maximum": 0.9,
-      "minimum": 0.1,
-      "type": "number"
-    },
-    "time_tc": {
-      "default": 0,
-      "oneOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "string"
-        }
-      ]
-    }
-  },
-  "required": [
-    "project_path"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_ui_quick_action`
-
-App-only: executa ações rápidas diretas do MCP App (reload, undo, redo, promote_drafts, toggle_mute, toggle_hide, remove_clip, close_gaps, open_in_kdenlive) e devolve o estado atualizado da timeline.
-
-Parameters (required in **bold**) — **`action`**, `entry_index`, **`project_path`**, `ripple`, `track`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "action": {
-      "enum": [
-        "reload",
-        "undo",
-        "redo",
-        "promote_drafts",
-        "toggle_mute",
-        "toggle_hide",
-        "remove_clip",
-        "close_gaps",
-        "open_in_kdenlive"
-      ],
-      "type": "string"
-    },
-    "entry_index": {
-      "minimum": 0,
-      "type": "integer"
-    },
-    "project_path": {
-      "type": "string"
-    },
-    "ripple": {
-      "default": true,
-      "type": "boolean"
-    },
-    "track": {
-      "type": "string"
-    }
-  },
-  "required": [
-    "project_path",
-    "action"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
-### `kdenlive_ui_list_projects`
-
-App-only: lista projetos .kdenlive recentes no workspace e pastas padrão para o seletor do MCP App.
-
-Parameters (required in **bold**) — `limit`, `search_dir`
-
-<details><summary>Input schema</summary>
-
-```json
-{
-  "properties": {
-    "limit": {
-      "default": 30,
-      "maximum": 100,
-      "minimum": 1,
-      "type": "integer"
-    },
-    "search_dir": {
-      "type": "string"
-    }
-  },
-  "type": "object"
-}
-```
-
-</details>
-
-## Resources (8)
+## Resources (7)
 
 ### `Kdenlive Project & Export Presets`
 
@@ -9038,12 +7744,6 @@ Inventário ao vivo dos aplicativos open-source em Rust da família ArtCraft/sto
 Especificações técnicas de loudness (LUFS/True Peak), safe zones (16:9 e 9:16) e receitas MLT validadas (timeremap, glaxnimate, lift_gamma_gain, afftdn, pillar_echo).
 
 `kdenlive://color-and-audio-specs` · `application/json`
-
-### `Kdenlive Timeline Studio (MCP App UI)`
-
-Interface interativa autocontida (SEP-1865 / @modelcontextprotocol/ext-apps) para timeline multi-faixa, scrubbing no melt, validação e ações rápidas.
-
-`ui://kdenlive/timeline.html` · `text/html;profile=mcp-app`
 
 ## Prompts (10)
 

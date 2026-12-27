@@ -26,9 +26,3 @@ Para uma aula, importe o deck com cinco segundos por slide, confira os capítulo
 Para FilmCraft, exporte com `kdenlive_interchange_timeline` usando `direction="export"`, `format="otio"`, `project_path` e `output_path`. Use `send_to_effectcraft=true` para uma cópia .ecproj. Para retornar, passe `direction="import"`, `input_path` e um novo `project_path`. Confira os cortes e os marcadores. Renderize efeitos complexos antes do intercâmbio. Para EDL externo, confirme FPS, resolução e caminhos das mídias.
 
 Use DesignCraft e FigCraft para preparar artes e MaterialCraft e TextureCraft para mapas PBR. Confira canais, espaço de cor e vínculos no GLB antes da composição. Para operações adicionais, consulte as ferramentas expostas pelo gateway `craft-ai-mcp` se estiver conectado. Respeite as pastas autorizadas e mantenha os originais separados das saídas.
-
-## Identidade visual e acabamento da Onda 5
-
-1. Consulte `kdenlive_manage_brand_kit` com `action="list"` e depois `"get"` e o `id`. Use `"save"` para uma paleta, fonte e LUT padrão. Para aplicar, indique `action="apply"`, `project_path` e `track`.
-2. Faça o ajuste entre planos com `kdenlive_match_color`. Simule `kdenlive_apply_film_emulation` com `filmcraft_path` ou `media_path` e `dry_run=true`. Ajuste `grain` e `halation` entre 0 e 1 antes de renderizar.
-3. Use `kdenlive_import_design_overlay` com `design_path` e `page` do DesignCraft ou `artboard` do FigCraft. Defina `position_tc`, `duration_s` e uma faixa livre acima do B-roll. Verifique transparência, contraste e alinhamento em `kdenlive_open_timeline_ui`.

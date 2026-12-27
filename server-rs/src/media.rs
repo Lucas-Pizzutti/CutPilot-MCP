@@ -1231,7 +1231,6 @@ pub fn export_video(
     out_s: Option<f64>,
     fps: f64,
     total_duration_s: f64,
-    soft_sub_track: Option<&str>,
 ) -> AppResult<Value> {
     let dst = PathBuf::from(output_path);
     let proj_p = Path::new(project_path);
@@ -1271,9 +1270,8 @@ pub fn export_video(
         }
     }
 
-    let melt = find_binary("melt").ok_or_else(|| {
-        AppError::missing_tool("melt não encontrado. Instale com: winget install KDE.Kdenlive")
-    })?;
+    let melt = find_binary("melt")
+        .ok_or_else(|| AppError::missing_tool("melt não encontrado. Instale com: winget install KDE.Kdenlive"))?;
     if let Some(parent) = dst.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -1299,10 +1297,8 @@ pub fn export_video(
             .replace('<', "&lt;")
             .replace('>', "&gt;")
             .replace('"', "&quot;");
-        let wrapper_path = std::env::temp_dir().join(format!(
-            "kdenlive_range_{}.mlt",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let wrapper_path = std::env::temp_dir()
+            .join(format!("kdenlive_range_{}.mlt", uuid::Uuid::new_v4().simple()));
         let wrapper_xml = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
              <mlt LC_NUMERIC=\"C\">\n\
@@ -1335,7 +1331,9 @@ pub fn export_video(
     let acodec = acodec_override
         .or_else(|| exp.map(|p| p.acodec))
         .unwrap_or("aac");
-    let crf = crf_override.or_else(|| exp.map(|p| p.crf)).unwrap_or(20);
+    let crf = crf_override
+        .or_else(|| exp.map(|p| p.crf))
+        .unwrap_or(20);
     let enc_preset = preset_override
         .or_else(|| exp.map(|p| p.preset))
         .unwrap_or("medium");
@@ -1374,72 +1372,22 @@ pub fn export_video(
 
     // Clamp full-project export to the exact video timeline out frame so any slightly longer
     // audio track never produces trailing MLT checkerboard transparency frames.
-    let full_clamp_out_f: Option<u64> =
-        if in_s.is_none() && out_s.is_none() && total_duration_s > 0.0 {
-            let frames = seconds_to_frames(total_duration_s, fps);
-            if frames > 0 {
-                Some(frames - 1)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+    let full_clamp_out_f: Option<u64> = if in_s.is_none() && out_s.is_none() && total_duration_s > 0.0 {
+        let frames = seconds_to_frames(total_duration_s, fps);
+        if frames > 0 { Some(frames - 1) } else { None }
+    } else {
+        None
+    };
 
-    struct TempVideo(PathBuf);
-    impl Drop for TempVideo {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-    let mut render_tmp = None;
-    let mut mux = None;
-    if let Some(sub) = soft_sub_track {
-        let path = Path::new(sub);
-        if !path.is_file()
-            || paths_refer_to_same_file(path, &dst)
-            || !matches!(
-                path.extension()
-                    .and_then(|x| x.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "srt" | "ass"
-            )
-        {
-            return Err(AppError::invalid_arg(
-                "soft_sub_track requer arquivo .srt ou .ass separado",
-            ));
-        }
-        let codec = match ext.as_str() {
-            "mp4" | "mov" | "m4v" => "mov_text",
-            "mkv" => "copy",
-            "webm" => "webvtt",
-            _ => {
-                return Err(AppError::invalid_arg(
-                    "Contêiner incompatível com soft_sub_track",
-                ))
-            }
-        };
-        let temporary =
-            || TempVideo(dst.with_file_name(format!("{}.{}", uuid::Uuid::new_v4(), ext)));
-        render_tmp = Some(temporary());
-        mux = Some((
-            temporary(),
-            path,
-            codec,
-            find_binary("ffmpeg").ok_or_else(|| AppError::missing_tool("ffmpeg"))?,
-        ));
-    }
-    let render_dst = render_tmp.as_ref().map_or(&dst, |tmp| &tmp.0);
     let run_melt = |vc: &str| -> AppResult<std::process::Output> {
         let mut cmd = Command::new(&melt);
-        cmd.env("LC_ALL", "C").arg(&render_target);
+        cmd.env("LC_ALL", "C")
+            .arg(&render_target);
         if let Some(out_f) = full_clamp_out_f {
             cmd.arg("in=0").arg(format!("out={out_f}"));
         }
         cmd.arg("-consumer")
-            .arg(format!("avformat:{}", render_dst.display()))
+            .arg(format!("avformat:{}", dst.display()))
             .arg(format!("vcodec={vc}"))
             .arg(format!("acodec={acodec}"))
             .arg(format!("ab={ab}"))
@@ -1459,9 +1407,7 @@ pub fn export_video(
         } else if vc.contains("nvenc") {
             cmd.arg(format!("cq={crf}")).arg("preset=p4");
         } else if vc.contains("amf") {
-            cmd.arg(format!("qp_i={crf}"))
-                .arg(format!("qp_p={crf}"))
-                .arg("quality=balanced");
+            cmd.arg(format!("qp_i={crf}")).arg(format!("qp_p={crf}")).arg("quality=balanced");
         } else if vc.contains("videotoolbox") {
             let qv = (100 - crf * 2).clamp(35, 85);
             cmd.arg(format!("q:v={qv}"));
@@ -1474,8 +1420,7 @@ pub fn export_video(
         } else if vc == "libvpx-vp9" {
             cmd.arg(format!("crf={crf}")).arg("b=0");
         } else {
-            cmd.arg(format!("crf={crf}"))
-                .arg(format!("preset={enc_preset}"));
+            cmd.arg(format!("crf={crf}")).arg(format!("preset={enc_preset}"));
         }
 
         let vc_label = vc.to_string();
@@ -1526,36 +1471,9 @@ pub fn export_video(
     let out = out?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AppError::process(format!(
-            "melt falhou ao exportar: {}",
-            tail_str(&stderr, 1500)
-        )));
+        return Err(AppError::process(format!("melt falhou ao exportar: {}", tail_str(&stderr, 1500))));
     }
 
-    if let Some((tmp, sub, codec, ffmpeg)) = mux {
-        let mut cmd = Command::new(ffmpeg);
-        cmd.args(["-nostdin", "-v", "error", "-i"])
-            .arg(render_dst)
-            .arg("-itsoffset")
-            .arg((-in_s.unwrap_or(0.)).to_string())
-            .arg("-i")
-            .arg(sub)
-            .args([
-                "-map", "0:v", "-map", "0:a?", "-map", "1:s:0", "-c", "copy", "-c:s", codec,
-            ]);
-        let length = out_s.unwrap_or(total_duration_s) - in_s.unwrap_or(0.);
-        if length > 0. {
-            cmd.arg("-t").arg(length.to_string());
-        }
-        cmd.arg(&tmp.0);
-        let o = run_cmd_timeout(&mut cmd, 600, "ffmpeg soft-sub")?;
-        if !o.status.success() {
-            return Err(AppError::process(
-                String::from_utf8_lossy(&o.stderr).to_string(),
-            ));
-        }
-        fs::rename(&tmp.0, &dst)?;
-    }
     crate::emit_progress(100.0, Some(100.0), Some("Exportação concluída"));
 
     let mut resp = json!({
@@ -1567,9 +1485,6 @@ pub fn export_video(
         "backend": used_backend,
         "size_bytes": fs::metadata(&dst).map(|m| m.len()).unwrap_or(0),
     });
-    if let Some(sub) = soft_sub_track {
-        resp["soft_sub_track"] = json!(sub);
-    }
     if let Some(r) = range_info {
         resp["range"] = r;
     }
@@ -1583,21 +1498,6 @@ pub fn open_in_app(project_path: &str) -> AppResult<Value> {
     if !p.is_file() {
         return Err(AppError::not_found(format!("Projeto não encontrado: {}", p.display())));
     }
-    let mut upgraded_to_gui_1_1 = false;
-    let mut gui_warnings: Vec<String> = Vec::new();
-    if let Ok(mut proj) = crate::mlt::MltProject::load(project_path) {
-        if proj.upgrade_to_gui_1_1() {
-            proj.save()?;
-            upgraded_to_gui_1_1 = true;
-        }
-        let unsupported = proj.gui_unsupported_filter_services();
-        if !unsupported.is_empty() {
-            gui_warnings.push(format!(
-                "O projeto usa filtro(s) {} (renderizados via melt, mas a GUI do Kdenlive pode oferecer remover ao abrir).",
-                unsupported.join(", ")
-            ));
-        }
-    }
     Command::new(&kdenlive)
         .arg(&p)
         .stdin(Stdio::null())
@@ -1608,8 +1508,6 @@ pub fn open_in_app(project_path: &str) -> AppResult<Value> {
         "status": "launched",
         "kdenlive": kdenlive.to_string_lossy().replace('\\', "/"),
         "project_path": norm_path(&p),
-        "upgraded_to_gui_1_1": upgraded_to_gui_1_1,
-        "gui_warnings": gui_warnings,
     }))
 }
 

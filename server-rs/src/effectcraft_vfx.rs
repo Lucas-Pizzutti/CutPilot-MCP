@@ -1060,9 +1060,7 @@ fn vfx<const K: usize>(p: &mut MltProject, a: &Value) -> AppResult<Value> {
         return Err(bad("Trecho excede a duração da faixa"));
     }
     let target = if K == 4 {
-        opt_str(a, "output_track")
-            .or_else(|| opt_str(a, "track"))
-            .unwrap_or("V2")
+        opt_str(a, "track").unwrap_or("V2")
     } else {
         opt_str(a, "output_track").unwrap_or(if K == 0 { "V3" } else { "V2" })
     };
@@ -1340,12 +1338,6 @@ mod runtime {
         )
         .unwrap();
         assert_eq!(dry["frames"], 10);
-        let dry_ar = vfx::<4>(
-            &mut p,
-            &json!({"entry_index":0,"output_track":"V4","dry_run":true}),
-        )
-        .unwrap();
-        assert_eq!(dry_ar["output_track"], "V4");
         let r = vfx::<4>(&mut p, &json!({"entry_index":0,"track":"V2"})).unwrap();
         assert_eq!(r["start_s"], 0.0);
         let r = vfx::<0>(

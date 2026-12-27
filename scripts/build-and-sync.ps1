@@ -17,7 +17,6 @@
 param(
     [switch]$SkipTests,
     [switch]$NoSync,
-    [switch]$BuildUi,
     [switch]$ConfigureEffectCraft,
     [switch]$ConfigureCraftSuite,
     [string[]]$CraftApps = @(),
@@ -39,14 +38,6 @@ if ($regUserPath -or $regSysPath) {
 }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-if ($BuildUi) {
-    $uiBuild = Join-Path $RepoRoot "ui\build.py"
-    if (Test-Path $uiBuild) {
-        Write-Host "[UI] Empacotando MCP App single-file (python ui/build.py)..." -ForegroundColor Cyan
-        & python $uiBuild
-        if ($LASTEXITCODE -ne 0) { throw "Falha ao empacotar assets/ui/timeline.html (ui/build.py)." }
-    }
-}
 $ServerDir = Join-Path $RepoRoot "server-rs"
 $RepoBinDir = Join-Path $RepoRoot "bin"
 $RepoExe = Join-Path $RepoBinDir "kdenlive-mcp.exe"

@@ -78,14 +78,14 @@ pub fn tool_schemas() -> Vec<Value> {
     let item = json!({
         "type":"object","required":["kind"],"properties":{
             "kind":choice("master_video|vertical_reels|square_social|audio_podcast|thumbnail|chapters|otio|credits"),
-            "soft_sub_track":s,"preset":s,"filename":s,"in_tc":tc,"out_tc":tc,"time_tc":tc,
+            "preset":s,"filename":s,"in_tc":tc,"out_tc":tc,"time_tc":tc,
             "reframe_mode":choice("blur_bg|crop_pan"),
             "audio_format":choice("mp3|wav|flac"),
             "chapter_format":choice("youtube|ffmetadata|json")
         }
     });
     let queue = json!({
-        "soft_sub_track":s,"project_path":s,"output_dir":s,"base_name":s,
+        "project_path":s,"output_dir":s,"base_name":s,
         "hw_accel":choice("auto|qsv|nvenc|amf|vaapi|videotoolbox|cpu"),
         "stop_on_error":b,"validate_first":yes,
         "deliverables":{"type":"array","minItems":1,"items":item}
@@ -94,7 +94,7 @@ pub fn tool_schemas() -> Vec<Value> {
         tool(STT,"Transcreve mídia ou faixa A1 com motor local. dry_run lista motores e modelos. Gera SRT, JSON e legendas ASS sincronizadas por palavra.",&[],speech),
         tool(SYNC,"Alinha câmeras por correlação de áudio com arquivo ou faixa A1. Offset positivo atrasa a câmera. Informe destinos vazios por mídia ou deixe criar faixas.",&["media_paths"],multicam),
         tool(SEQ,"Lista, cria, aninha, expande ou exclui sequências. create copia a seleção da faixa de origem. Índices começam em zero e incluem lacunas. nest insere na posição indicada.",&["project_path","action"],sequences),
-        tool(QUEUE,"Renderiza vídeos, áudio, miniaturas e arquivos editoriais com validação e relatório por entrega. filename deve ser um nome simples. Para vários vídeos longos ou pesados, divida em chamadas separadas para evitar timeout do cliente MCP.",&["project_path","output_dir","deliverables"],queue)
+        tool(QUEUE,"Renderiza vídeos, áudio, miniaturas e arquivos editoriais com validação e relatório por entrega. filename deve ser um nome simples.",&["project_path","output_dir","deliverables"],queue)
     ]
 }
 
@@ -1081,7 +1081,6 @@ fn deliver(
                 end,
                 fps,
                 duration,
-                opt_str(d,"soft_sub_track").or_else(||opt_str(a,"soft_sub_track")),
             )?
         }
     };
@@ -1164,13 +1163,13 @@ struct Word {
     end: f64,
 }
 #[derive(serde::Serialize, Debug)]
-pub(crate) struct Segment {
-    pub start: f64,
-    pub end: f64,
-    pub text: String,
+struct Segment {
+    start: f64,
+    end: f64,
+    text: String,
     words: Vec<Word>,
 }
-pub(crate) fn timestamp(s: f64, ass: bool) -> String {
+fn timestamp(s: f64, ass: bool) -> String {
     let scale = if ass { 100 } else { 1000 };
     let ticks = (s * scale as f64).round() as u64;
     let t = ticks / scale;
@@ -1237,9 +1236,7 @@ fn fillers(segments: &[Segment]) -> Vec<Value> {
  }).collect()
 }
 fn timing(v: &Value) -> Option<(f64, f64)> {
-    let (start, end) = if let Some(start) = v["start_s"].as_f64() {
-        (start, v["end_s"].as_f64()?)
-    } else if let Some(start) = v["start"].as_f64() {
+    let (start, end) = if let Some(start) = v["start"].as_f64() {
         (start, v["end"].as_f64()?)
     } else {
         (
@@ -1249,7 +1246,7 @@ fn timing(v: &Value) -> Option<(f64, f64)> {
     };
     (start >= 0. && end >= start).then_some((start, end))
 }
-pub(crate) fn decode(data: &Value, words: bool) -> AppResult<Vec<Segment>> {
+fn decode(data: &Value, words: bool) -> AppResult<Vec<Segment>> {
     let list = data["segments"]
         .as_array()
         .or_else(|| data["transcription"].as_array())

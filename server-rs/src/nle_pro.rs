@@ -2010,136 +2010,16 @@ fn add_audio_visualizer_op(proj: &mut MltProject, args: &Value) -> AppResult<Val
 // 8. kdenlive_smart_reframe (pillar_echo blur_bg OR qtblend crop_pan)
 // ---------------------------------------------------------------------------
 
-fn tracking_rect(
-    args: &Value,
-    fps: f64,
-    base: u64,
-    w: f64,
-    h: f64,
-    scale: f64,
-    aspect: f64,
-) -> AppResult<String> {
-    let err = || {
-        AppError::invalid_arg(
-            "Informe uma única trajetória não vazia, tempo >= 0 e x, y, smoothing em 0..1.",
-        )
-    };
-    let data: Value = match (args.get("keyframes_xy"), args.get("tracking_json_path")) {
-        (Some(v), None) => v.clone(),
-        (None, Some(_)) => {
-            serde_json::from_slice(&std::fs::read(req_str(args, "tracking_json_path")?)?)?
-        }
-        _ => return Err(err()),
-    };
-    let source = data.get("result").unwrap_or(&data);
-    let trajectory = source
-        .pointer("/tracks/0")
-        .or_else(|| source.get("track").filter(|v| v.is_object()))
-        .unwrap_or(source);
-    let list = trajectory
-        .as_array()
-        .or_else(|| {
-            [
-                "keyframes_xy",
-                "keyframes",
-                "frames",
-                "points",
-                "samples",
-                "track",
-            ]
-            .iter()
-            .find_map(|k| trajectory[*k].as_array())
-        })
-        .filter(|v| !v.is_empty())
-        .ok_or_else(err)?;
-    let d = args
-        .get("smoothing")
-        .map_or(Some(0.65), Value::as_f64)
-        .filter(|v| (0.0..=1.0).contains(v))
-        .ok_or_else(err)?;
-    let mut samples = std::collections::BTreeMap::new();
-    for p in list {
-        let t = p["time_s"]
-            .as_f64()
-            .or_else(|| p["time"].as_f64())
-            .or_else(|| p["frame"].as_f64().map(|f| f / opt_f64(&data, "fps", fps)))
-            .filter(|v| v.is_finite() && *v >= 0.)
-            .ok_or_else(err)?;
-        let face = p.pointer("/faces/0").or_else(|| p.get("face")).unwrap_or(p);
-        let point = ["center", "position", "point", "value"]
-            .iter()
-            .find_map(|k| face.get(*k))
-            .unwrap_or(face);
-        let coord = |key: &str, i: usize| {
-            let mut value = point[key]
-                .as_f64()
-                .or_else(|| point[i].as_f64())
-                .ok_or_else(err)?;
-            if args.get("tracking_json_path").is_some()
-                && (data["normalized"] == false || data["units"] == "pixels")
-            {
-                let dimension = if i == 0 { "width" } else { "height" };
-                value /= data[dimension]
-                    .as_f64()
-                    .filter(|v| *v > 0.)
-                    .ok_or_else(err)?;
-            }
-            if (0.0..=1.0).contains(&value) {
-                Ok(value)
-            } else {
-                Err(err())
-            }
-        };
-        samples.insert(
-            base.checked_add(seconds_to_frames(t, fps))
-                .ok_or_else(err)?,
-            (coord("x", 0)?, coord("y", 1)?),
-        );
-    }
-    // Scale the fitted canvas including symmetric padding. Keep padding outside the viewport.
-    let z = scale * opt_f64(args, "zoom", 1.).clamp(1., 100.);
-    let (sw, sh) = ((w * z).ceil(), (h * z).ceil());
-    let offset = |v: f64, canvas: f64, full: f64, content: f64| {
-        let pad = (full - content) / 2.;
-        (canvas / 2. - pad - v * content)
-            .max(canvas - full + pad)
-            .min(-pad)
-            .round() as i64
-    };
-    let mut state = None;
-    let mut keys = Vec::new();
-    for (f, (x, y)) in samples {
-        let (px, py) = state.unwrap_or((x, y));
-        let (x, y) = (px * d + x * (1. - d), py * d + y * (1. - d));
-        state = Some((x, y));
-        let rect = format!(
-            "{} {} {} {} 1",
-            offset(x, w, sw, sw.min(sh * aspect)),
-            offset(y, h, sh, sh.min(sw / aspect)),
-            sw as u64,
-            sh as u64
-        );
-        if keys.is_empty() && f > base {
-            keys.push(format!("{base}={rect}"));
-        }
-        keys.push(format!("{f}={rect}"));
-    }
-    Ok(keys.join(";"))
-}
-
 fn smart_reframe_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
     let fps = proj.fps();
     let target_aspect = req_str(args, "target_aspect")?;
     let (dar_num, dar_den, target_w, target_h) = aspect_ratio_from_str(target_aspect)?;
     let mode = opt_str(args, "mode").unwrap_or("crop_pan").to_lowercase();
-    if !matches!(
-        mode.as_str(),
-        "blur_bg" | "pillar_echo" | "crop_pan" | "track_subject"
-    ) {
-        return Err(
-            AppError::invalid_arg(format!("mode inválido para smart_reframe: '{mode}'."))
-                .with_hint("Use pillar_echo, blur_bg, crop_pan ou track_subject."),
-        );
+    if !matches!(mode.as_str(), "blur_bg" | "crop_pan") {
+        return Err(AppError::invalid_arg(format!(
+            "mode inválido para smart_reframe: '{mode}'."
+        ))
+        .with_hint("Use 'blur_bg' ou 'crop_pan'."));
     }
 
     let track = opt_str(args, "track").unwrap_or("V1");
@@ -2172,14 +2052,10 @@ fn smart_reframe_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
     let canvas_h = proj.height() as f64;
     let canvas_aspect = canvas_w / canvas_h.max(1.0);
 
-    if matches!(mode.as_str(), "blur_bg" | "pillar_echo") {
+    if mode == "blur_bg" {
         let blur = opt_f64(args, "blur", 4.0).clamp(0.5, 25.0);
         // Compute inner area-of-interest rectangle that pillar_echo keeps sharp while echoing & blurring the outside
-        let content_aspect = if update_profile {
-            orig_aspect
-        } else {
-            tgt_aspect
-        };
+        let content_aspect = if update_profile { orig_aspect } else { tgt_aspect };
         let (rx, ry, rw, rh) = if (content_aspect - canvas_aspect).abs() < 0.02 {
             // Same aspect: preserve central 75% band as subtle echo framing
             let rw = (canvas_w * 0.78).round() as i64;
@@ -2257,17 +2133,7 @@ fn smart_reframe_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
         format!("{x} {y} {} {} 1", sw as i64, sh as i64)
     };
 
-    let rect_expr = if mode == "track_subject" {
-        tracking_rect(
-            args,
-            fps,
-            base_f,
-            canvas_w,
-            canvas_h,
-            base_scale,
-            orig_aspect,
-        )?
-    } else if let Some(pts) = args.get("focus_points").and_then(Value::as_array) {
+    let rect_expr = if let Some(pts) = args.get("focus_points").and_then(Value::as_array) {
         if pts.is_empty() {
             calc_rect(
                 opt_f64(args, "focus_x", 0.5),
@@ -2307,12 +2173,19 @@ fn smart_reframe_op(proj: &mut MltProject, args: &Value) -> AppResult<Value> {
     params.insert("compositing".to_string(), json!(0));
     params.insert("distort".to_string(), json!(0));
     params.insert("rotate_center".to_string(), json!(1));
-    let (_, fid) =
-        push_filter_to_target(proj, &pl_id, entry_idx_opt, "qtblend", &params, None, None)?;
+    let (_, fid) = push_filter_to_target(
+        proj,
+        &pl_id,
+        entry_idx_opt,
+        "qtblend",
+        &params,
+        None,
+        None,
+    )?;
 
     Ok(json!({
         "status": "smart_reframe_applied",
-        "mode": mode,
+        "mode": "crop_pan",
         "mlt_service": "qtblend",
         "filter_id": fid,
         "target_aspect": target_aspect,
@@ -3317,16 +3190,13 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "kdenlive_smart_reframe",
-            "description": "Reenquadra vídeo para 9:16, 1:1, 4:5 ou 16:9 sem barras pretas, usando fundo desfocado (mode='blur_bg' via pillar_echo) ou corte/pan com foco animável (mode='crop_pan' via qtblend). Use track_subject com keyframes_xy ou tracking_json_path e update_project_profile=true para converter o projeto.",
+            "description": "Reenquadra vídeo para 9:16, 1:1, 4:5 ou 16:9 sem barras pretas, usando fundo desfocado (mode='blur_bg' via pillar_echo) ou corte/pan com foco animável (mode='crop_pan' via qtblend).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project_path": { "type": "string" },
                     "target_aspect": { "type": "string", "enum": ["9:16", "1:1", "4:5", "16:9"] },
-                    "mode": { "type": "string", "enum": ["blur_bg","pillar_echo","crop_pan","track_subject"], "default": "crop_pan" },
-                    "smoothing":{"type":"number","minimum":0,"maximum":1,"default":0.65,"description":"Peso da posição anterior por amostra. 0 segue diretamente, 1 fixa a primeira posição."},
-                    "tracking_json_path":{"type":"string","description":"JSON do tracker, tempo em segundos ou frame com fps e centro normalizado."},
-                    "keyframes_xy":{"type":"array","minItems":1,"items":{"type":"object","required":["time_s","x","y"],"properties":{"time_s":{"type":"number","minimum":0},"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}}}},
+                    "mode": { "type": "string", "enum": ["blur_bg", "crop_pan"], "default": "crop_pan" },
                     "track": { "type": "string", "default": "V1" },
                     "entry_index": { "type": "integer" },
                     "update_project_profile": { "type": "boolean", "default": false, "description": "Quando true, atualiza a resolução e DAR do <profile> do projeto para o target_aspect." },
@@ -3349,9 +3219,7 @@ pub fn tool_schemas() -> Vec<Value> {
                         "description": "Pontos de rastreamento/foco ao longo do tempo para mode='crop_pan'."
                     }
                 },
-                "required": ["project_path", "target_aspect"],
-                "if":{"required":["mode"],"properties":{"mode":{"const":"track_subject"}}},
-                "then":{"oneOf":[{"required":["keyframes_xy"]},{"required":["tracking_json_path"]}]}
+                "required": ["project_path", "target_aspect"]
             }
         }),
         json!({
