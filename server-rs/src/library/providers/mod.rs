@@ -28,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[allow(dead_code)]
 pub const USER_AGENT: &str =
-    "Kdenlive-MCP/0.12.0 (https://github.com/LucasMoura-ai/Kdenlive-MCP; video-editing-mcp)";
+    "Kdenlive-MCP/0.14.0 (https://github.com/Lucas-Pizzutti/Kdenlive-MCP; video-editing-mcp)";
 pub const SEARCH_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 
 pub const MAX_SMALL_ASSET_BYTES: u64 = 15 * 1024 * 1024; // LUT, Lottie, Font, Title

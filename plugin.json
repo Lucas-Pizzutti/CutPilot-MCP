@@ -1,10 +1,11 @@
 {
   "name": "kdenlive",
   "displayName": "Kdenlive Video Editor (Rust)",
-  "description": "Servidor MCP nativo em Rust (110 ferramentas, 7 resources, 10 prompts e 5 skills modulares) para edição completa de projetos Kdenlive (.kdenlive / MLT XML) + Onda 4 (STT Whisper/Vosk karaoke, sync multicâmera por waveform, sequências aninhadas e fila multi-formato) + NLE Pro MLT + EffectCraft VFX Round-Trip + família ArtCraft/CraftSuite (instalado MSI + portátil ZIP + craft-ai-mcp) + Bibliotecas Locais e Provedores Externos Opcionais.",
-  "version": "0.12.0",
+  "description": "Servidor MCP nativo em Rust (130 ferramentas, 8 resources + 3 resource templates, 10 prompts, 5 skills modulares e MCP App nativo SEP-1865 Kdenlive Timeline Studio) para edição completa de projetos Kdenlive (.kdenlive / MLT XML) + Onda 5 (edição por transcrição/fillers, auto-switch multicam, J/L-cuts, color match, beat-sync, máscaras MLT, Brand Kits) + Onda 4 (STT Whisper/Vosk, sync multicam, sequências, batch export) + NLE Pro + EffectCraft VFX + ArtCraft/CraftSuite (incl. FilmCraft/DesignCraft) + Bibliotecas Locais e Provedores Externos Onda 1/2.",
+  "version": "0.14.0",
   "suggestedPrompts": [
     "Verifique meu ambiente, GPU, encoders de hardware e disponibilidade do EffectCraft para o Kdenlive",
+    "Abra o MCP App Kdenlive Timeline Studio para revisar meu projeto .kdenlive com scrubbing ao vivo",
     "Crie um projeto Kdenlive com preset youtube_1080p30, remova silêncios e adicione lower thirds animados com EffectCraft",
     "Adicione legendas estilizadas estilo Reels/Karaoke a partir do meu .srt, sincronize motion graphics nos marcadores e exporte usando aceleração de GPU"
   ]

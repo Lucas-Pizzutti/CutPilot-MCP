@@ -1,4 +1,4 @@
-use super::{opt_i32, opt_str, req_str};
+use super::{append_clip_entry, opt_i32, opt_str, req_str};
 use crate::error::{AppError, AppResult};
 use crate::mlt::{norm_path, parse_srt, MltProject, XmlElement};
 use crate::phase2::create_kdenlivetitle_producer;
@@ -75,30 +75,9 @@ fn add_title_internal(
     proj.append_to_main_bin(&pid, &out_f);
 
     let pl_id = proj.resolve_track_id(track)?;
-    let cur_dur = proj.playlist_duration(&pl_id);
-    let mut actual_start_s = cur_dur;
-    let mut position_adjusted = false;
-    let pl = proj.playlist_mut(&pl_id)?;
-    if let Some(pos) = position_s {
-        if pos > cur_dur + 0.001 {
-            let blank_frames = seconds_to_frames(pos - cur_dur, fps).max(1);
-            pl.push_child(XmlElement::with_attrs(
-                "blank",
-                vec![("length", blank_frames.to_string())],
-            ));
-            actual_start_s = cur_dur + frames_to_seconds(blank_frames, fps);
-        } else if pos + 0.001 < cur_dur {
-            position_adjusted = true;
-        }
-    }
-    pl.push_child(XmlElement::with_attrs(
-        "entry",
-        vec![
-            ("producer", pid.clone()),
-            ("in", "0".to_string()),
-            ("out", out_f),
-        ],
-    ));
+    let title_dur_s = frames_to_seconds(frame_count, fps);
+    let (_entry_idx, _in_s, _out_s, actual_start_s, position_adjusted) =
+        append_clip_entry(proj, &pl_id, &pid, 0.0, title_dur_s, position_s)?;
 
     let mut resp = json!({
         "status": "title_added",
@@ -108,11 +87,11 @@ fn add_title_internal(
         "text": text,
         "actual_start_s": (actual_start_s * 1000.0).round() / 1000.0,
         "position_adjusted": position_adjusted,
-        "duration_s": (frames_to_seconds(frame_count, fps) * 1000.0).round() / 1000.0,
+        "duration_s": (title_dur_s * 1000.0).round() / 1000.0,
     });
     if position_adjusted {
         resp["warning"] = json!(format!(
-            "position_tc solicitado era anterior ao fim atual da faixa ({cur_dur:.3}s); título inserido em {actual_start_s:.3}s."
+            "position_tc sobrepunha conteúdo existente em '{pl_id}'; título inserido em {actual_start_s:.3}s."
         ));
     }
     Ok(resp)

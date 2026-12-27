@@ -11,7 +11,7 @@ use crate::phase2::{
     add_fade_op, duck_audio_op, transform_clip_op, update_title_op, validate_project_op,
 };
 use crate::phase3_features::{
-    add_chroma_key_op, add_styled_subtitles_op, export_chapters_op, list_snapshots_op,
+    add_chroma_key_op, add_styled_subtitles_op, export_chapters_op, list_snapshots_op, redo_op,
     swap_proxy_op, undo_op,
 };
 use serde_json::Value;
@@ -33,7 +33,7 @@ pub(crate) use args::*;
 pub(crate) use clips::{append_clip_entry, import_media_internal};
 pub(crate) use filters::{parse_blend_mode, push_filter_to_target, push_filter_to_target_frames};
 pub use project::select_video_fps;
-pub use schemas::list_tools;
+pub use schemas::{filter_tools, list_tools, ToolsetFilter};
 
 /// Single source of truth for operations allowed inside an atomic batch.
 type ProjectOp = fn(&mut MltProject, &Value) -> AppResult<Value>;
@@ -43,6 +43,8 @@ fn project_op(name: &str) -> Option<ProjectOp> {
         .or_else(|| crate::craftsuite::project_op(name))
         .or_else(|| crate::effectcraft_vfx::project_op(name))
         .or_else(|| crate::wave4::project_op(name))
+        .or_else(|| crate::wave5::project_op(name))
+        .or_else(|| crate::phase4_utils::project_op(name))
     {
         return Some(op);
     }
@@ -92,10 +94,16 @@ fn project_op(name: &str) -> Option<ProjectOp> {
 }
 
 pub fn dispatch(name: &str, args: &Value) -> AppResult<Value> {
+    if let Some(res) = crate::wave5::dispatch(name, args).or_else(||crate::wave6::dispatch(name,args)) {
+        return res;
+    }
+
     if let Some(operation) = project_op(name) {
         let mut proj = MltProject::load(req_str(args, "project_path")?)?;
         let res = operation(&mut proj, args)?;
-        proj.save()?;
+        if name != "kdenlive_add_styled_subtitles" || !opt_bool(args,"soft_sub_track",false) {
+            proj.save()?;
+        }
         return Ok(res);
     }
 
@@ -103,6 +111,8 @@ pub fn dispatch(name: &str, args: &Value) -> AppResult<Value> {
         .or_else(|| crate::craftsuite::dispatch(name, args))
         .or_else(|| crate::effectcraft_vfx::dispatch(name, args))
         .or_else(|| crate::wave4::dispatch(name, args))
+        .or_else(|| crate::phase4_utils::dispatch(name, args))
+        .or_else(|| crate::mcp_app::dispatch(name, args))
     {
         return res;
     }
@@ -115,6 +125,7 @@ pub fn dispatch(name: &str, args: &Value) -> AppResult<Value> {
         "kdenlive_inspect_project" => project::inspect_project(args),
         "kdenlive_validate_project" => validate_project_op(args),
         "kdenlive_undo" => undo_op(args),
+        "kdenlive_redo" => redo_op(args),
         "kdenlive_list_snapshots" => list_snapshots_op(args),
         "kdenlive_export_chapters" => export_chapters_op(args),
         "kdenlive_batch_edit" => project::batch_edit(args),

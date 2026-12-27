@@ -1,4 +1,4 @@
-# Connect Kdenlive-MCP v0.12.0
+# Connect Kdenlive-MCP v0.14.0
 
 Choose one configuration per client. The client launches the server over stdio without arguments. Replace `/path/to/bin/kdenlive-mcp` with the absolute path to the extracted executable. On Windows, use forward slashes such as `C:/Tools/Kdenlive-MCP/bin/kdenlive-mcp.exe`. For a source build, point to `server-rs/target/release/kdenlive-mcp` instead (add `.exe` on Windows).
 
@@ -57,6 +57,26 @@ For the [editor-managed configuration](https://code.visualstudio.com/docs/agents
       "type": "stdio",
       "command": "/path/to/bin/kdenlive-mcp",
       "args": []
+    }
+  }
+}
+```
+
+## Toolset profiles (optional, saves context tokens)
+
+By default the server exposes all **130 tools** (`--profile full`). For day-to-day editing in clients with tighter context windows (such as Claude Desktop or Cursor), pass `--profile creator` in `args` (or set `KDENLIVE_MCP_PROFILE=creator`):
+
+- `minimal` — core timeline editing, inspection, preview and export.
+- `creator` *(recommended for everyday editing)* — core editing, audio/voice cleanup, color/LUTs, subtitles, motion graphics and Timeline Studio UI.
+- `studio` — adds VFX round-trips, ArtCraft/CraftSuite, local libraries and Wave 4/5 workflows.
+- `full` *(default)* — all 130 tools.
+
+```json
+{
+  "mcpServers": {
+    "kdenlive": {
+      "command": "/path/to/bin/kdenlive-mcp",
+      "args": ["--profile", "creator"]
     }
   }
 }

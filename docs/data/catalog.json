@@ -33,7 +33,7 @@
                   },
                   {
                       "name":  "kdenlive_inspect_project",
-                      "description":  "Inspeciona um projeto .kdenlive: profile, bin, mídias faltando no disco, faixas, clipes, filtros, transições e marcadores. Use summary_only=true ou track=\u0027V1\u0027 para economizar tokens em projetos longos.",
+                      "description":  "Inspeciona um projeto .kdenlive: profile, bin, mídias faltando no disco, faixas, clipes, filtros, transições e marcadores. Use summary_only=true ou track='V1' para economizar tokens em projetos longos.",
                       "required":  "project_path",
                       "params":  [
                                      "include_entries",
@@ -102,6 +102,7 @@
                       "required":  "media_path",
                       "params":  [
                                      "media_path",
+                                     "micro_fade_ms",
                                      "min_duration",
                                      "noise_db",
                                      "padding_s"
@@ -219,7 +220,7 @@
                   },
                   {
                       "name":  "kdenlive_add_gap",
-                      "description":  "Insere um espaço vazio (\u003cblank\u003e) em uma faixa.",
+                      "description":  "Insere um espaço vazio (<blank>) em uma faixa.",
                       "required":  [
                                        "project_path",
                                        "track",
@@ -242,6 +243,7 @@
                       "params":  [
                                      "also_audio_track",
                                      "media_path",
+                                     "micro_fade_ms",
                                      "min_duration",
                                      "noise_db",
                                      "padding_s",
@@ -330,7 +332,7 @@
                   },
                   {
                       "name":  "kdenlive_add_transition",
-                      "description":  "Adiciona uma transição MLT (luma, mix, qtblend) entre duas faixas do tractor principal (aceita índice inteiro ou nome da faixa como \u0027V1\u0027/\u0027V2\u0027, e suporta luma_name de assets/lumas/).",
+                      "description":  "Adiciona uma transição MLT (luma, mix, qtblend) entre duas faixas do tractor principal (aceita índice inteiro ou nome da faixa como 'V1'/'V2', e suporta luma_name de assets/lumas/).",
                       "required":  [
                                        "project_path",
                                        "a_track",
@@ -387,9 +389,11 @@
                                        "output_path"
                                    ],
                       "params":  [
+                                     "compare_raw",
                                      "output_path",
                                      "project_path",
                                      "return_image",
+                                     "split_position",
                                      "time_tc"
                                  ]
                   },
@@ -428,6 +432,7 @@
                                      "pix_fmt",
                                      "preset",
                                      "project_path",
+                                     "soft_sub_track",
                                      "vcodec"
                                  ]
                   },
@@ -661,7 +666,7 @@
                   },
                   {
                       "name":  "kdenlive_add_cross_transition",
-                      "description":  "Atalho 1-chamada para transição A/B real com sobreposição (suporta V1-\u003eV2 e ping-pong V2-\u003eV1): insere o próximo clipe em to_track sobrepondo o final de from_track e adiciona transição luma (dissolve/wipe/iris) ou qtblend.",
+                      "description":  "Atalho 1-chamada para transição A/B real com sobreposição (suporta V1->V2 e ping-pong V2->V1): insere o próximo clipe em to_track sobrepondo o final de from_track e adiciona transição luma (dissolve/wipe/iris) ou qtblend.",
                       "required":  [
                                        "project_path",
                                        "media_path"
@@ -685,12 +690,14 @@
                   },
                   {
                       "name":  "kdenlive_batch_edit",
-                      "description":  "Executa múltiplas operações de edição no mesmo projeto .kdenlive em uma única transação atômica em memória (1 leitura, 1 save; rollback total em caso de erro).",
+                      "description":  "Executa múltiplas operações de edição no mesmo projeto .kdenlive em uma única transação atômica em memória (1 leitura, 1 save; rollback total em caso de erro; suporta dry_run=true e expected_mtime_ms anti-conflito).",
                       "required":  [
                                        "project_path",
                                        "operations"
                                    ],
                       "params":  [
+                                     "dry_run",
+                                     "expected_mtime_ms",
                                      "operations",
                                      "project_path",
                                      "stop_on_error"
@@ -790,9 +797,10 @@
                   },
                   {
                       "name":  "kdenlive_add_fade",
-                      "description":  "Aplica fade-in e/ou fade-out de vídeo (brightness) ou áudio (volume) em 1 chamada, com frames exatos relativos ao clipe ou faixa.",
+                      "description":  "Aplica fade-in e/ou fade-out de vídeo (brightness) ou áudio (volume) em 1 chamada, com frames exatos relativos ao clipe, faixa ou a todos os clipes da faixa (all_clips=true para micro-fades anti-clique).",
                       "required":  "project_path",
                       "params":  [
+                                     "all_clips",
                                      "entry_index",
                                      "fade_in_s",
                                      "fade_out_s",
@@ -848,7 +856,7 @@
                   },
                   {
                       "name":  "kdenlive_validate_project",
-                      "description":  "Valida a integridade do projeto .kdenlive antes de exportar: mídias faltando, referências quebradas, ranges inválidos (out \u003c in), índices de tractor e filtros problemáticos.",
+                      "description":  "Valida a integridade do projeto .kdenlive antes de exportar: mídias faltando, referências quebradas, ranges inválidos (out < in), índices de tractor e filtros problemáticos.",
                       "required":  "project_path",
                       "params":  [
                                      "check_melt_filters",
@@ -857,7 +865,17 @@
                   },
                   {
                       "name":  "kdenlive_undo",
-                      "description":  "Desfaz uma ou mais edições restaurando um snapshot automático salvo em .\u003cprojeto\u003e.kdenlive.history/ (consumindo o snapshot restaurado para que chamadas consecutivas voltem múltiplos passos).",
+                      "description":  "Desfaz uma ou mais edições restaurando um snapshot automático salvo em .<projeto>.kdenlive.history/ (consumindo o snapshot restaurado para que chamadas consecutivas voltem múltiplos passos).",
+                      "required":  "project_path",
+                      "params":  [
+                                     "project_path",
+                                     "snapshot_id",
+                                     "steps"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_redo",
+                      "description":  "Refaz uma ou mais edições desfeitas por kdenlive_undo restaurando o backup salvo em .<projeto>.kdenlive.history/.redo/ (empilhando o estado atual de volta em .history/ para permitir desfazer novamente).",
                       "required":  "project_path",
                       "params":  [
                                      "project_path",
@@ -901,7 +919,7 @@
                   },
                   {
                       "name":  "kdenlive_add_styled_subtitles",
-                      "description":  "Converte um arquivo .srt em legendas .ass estilizadas (estilo Reels/Shorts/Cinema/Karaoke) com PlayResX/PlayResY do projeto e aplica o filtro avfilter.ass na faixa ou clipe alvo.",
+                      "description":  "Converte um arquivo .srt em legendas .ass estilizadas (estilo Reels/Shorts/Cinema/Karaoke) com PlayResX/PlayResY do projeto e aplica avfilter.ass ou gera faixa separada com soft_sub_track=true.",
                       "required":  [
                                        "project_path",
                                        "srt_path"
@@ -918,21 +936,28 @@
                                      "margin_l",
                                      "margin_r",
                                      "margin_v",
+                                     "max_chars_per_line",
+                                     "max_words_per_line",
                                      "outline",
                                      "outline_color",
                                      "primary_color",
                                      "project_path",
                                      "secondary_color",
+                                     "secondary_position",
+                                     "secondary_srt_path",
                                      "shadow",
+                                     "soft_sub_track",
+                                     "srt_output_path",
                                      "srt_path",
                                      "style_preset",
                                      "track",
-                                     "uppercase"
+                                     "uppercase",
+                                     "word_pop_scale"
                                  ]
                   },
                   {
                       "name":  "kdenlive_swap_proxy",
-                      "description":  "Alterna a mídia de um producer entre o arquivo proxy leve (mode=\u0027to_proxy\u0027, salvando o caminho original em kdenlive:original_resource) e o arquivo original de alta resolução (mode=\u0027to_original\u0027, individual ou all=true).",
+                      "description":  "Alterna a mídia de um producer entre o arquivo proxy leve (mode='to_proxy', salvando o caminho original em kdenlive:original_resource) e o arquivo original de alta resolução (mode='to_original', individual ou all=true).",
                       "required":  [
                                        "project_path",
                                        "mode"
@@ -964,7 +989,7 @@
                   },
                   {
                       "name":  "kdenlive_inspect_effectcraft",
-                      "description":  "Inspeciona um projeto EffectCraft (.ecproj/.ecprojx), template (.ectemplate com controles Essential Graphics), template local de assets/motion/ ou template built-in (\u0027builtin:\u003cid\u003e\u0027), listando composições, camadas, propriedades editáveis, saúde do projeto (expr.errors + library.missing) e todos os templates disponíveis.",
+                      "description":  "Inspeciona um projeto EffectCraft (.ecproj/.ecprojx), template (.ectemplate com controles Essential Graphics), template local de assets/motion/ ou template built-in ('builtin:<id>'), listando composições, camadas, propriedades editáveis, saúde do projeto (expr.errors + library.missing) e todos os templates disponíveis.",
                       "required":  null,
                       "params":  [
                                      "assets_dir",
@@ -978,7 +1003,7 @@
                   },
                   {
                       "name":  "kdenlive_render_effectcraft",
-                      "description":  "Renderiza headless uma composição EffectCraft (.ecproj, template de assets/motion/, \u0027builtin:\u003cid\u003e\u0027, .ectemplate ou script JSX estilo After Effects) para vídeo com canal alpha (ProRes 4444 RGBA/WebM), sequência PNG, frame PNG de prévia ou contact-sheet multi-instantes (preview_times_s com return_image=true).",
+                      "description":  "Renderiza headless uma composição EffectCraft (.ecproj, template de assets/motion/, 'builtin:<id>', .ectemplate ou script JSX estilo After Effects) para vídeo com canal alpha (ProRes 4444 RGBA/WebM), sequência PNG, frame PNG de prévia ou contact-sheet multi-instantes (preview_times_s com return_image=true).",
                       "required":  null,
                       "params":  [
                                      "allow_missing_effects",
@@ -1016,7 +1041,7 @@
                   },
                   {
                       "name":  "kdenlive_add_motion_graphic",
-                      "description":  "Ponte estilo \u0027Dynamic Link\u0027 entre EffectCraft e Kdenlive: renderiza (com cache determinístico em .motion_cache/) um template de assets/motion/, \u0027builtin:\u003cid\u003e\u0027, projeto .ecproj ou script JSX no FPS/resolução do projeto Kdenlive, insere na timeline (V2+) com alpha-over e grava metadados lossless kdenlive:ec_* no producer.",
+                      "description":  "Ponte estilo 'Dynamic Link' entre EffectCraft e Kdenlive: renderiza (com cache determinístico em .motion_cache/) um template de assets/motion/, 'builtin:<id>', projeto .ecproj ou script JSX no FPS/resolução do projeto Kdenlive, insere na timeline (V2+) com alpha-over e grava metadados lossless kdenlive:ec_* no producer.",
                       "required":  "project_path",
                       "params":  [
                                      "allow_missing_effects",
@@ -1055,7 +1080,7 @@
                   },
                   {
                       "name":  "kdenlive_list_motion_graphics",
-                      "description":  "Lista todos os motion graphics EffectCraft (Dynamic Link) presentes no projeto .kdenlive, cruzando metadados lossless kdenlive:ec_* com posições na timeline e verificando arquivos obsoletos (stale) ou em tier \u0027draft\u0027 que precisam de conform.",
+                      "description":  "Lista todos os motion graphics EffectCraft (Dynamic Link) presentes no projeto .kdenlive, cruzando metadados lossless kdenlive:ec_* com posições na timeline e verificando arquivos obsoletos (stale) ou em tier 'draft' que precisam de conform.",
                       "required":  "project_path",
                       "params":  [
                                      "assets_dir",
@@ -1065,7 +1090,7 @@
                   },
                   {
                       "name":  "kdenlive_update_motion_graphic",
-                      "description":  "Atualiza um motion graphic EffectCraft existente in-place (mesclando text_overrides, property_overrides, template_values ou opções de render/qualidade), re-renderizando com cache content-addressed em .\u003cprojeto\u003e.motion_cache/ e preservando posição, filtros MLT, blend e transições na timeline.",
+                      "description":  "Atualiza um motion graphic EffectCraft existente in-place (mesclando text_overrides, property_overrides, template_values ou opções de render/qualidade), re-renderizando com cache content-addressed em .<projeto>.motion_cache/ e preservando posição, filtros MLT, blend e transições na timeline.",
                       "required":  "project_path",
                       "params":  [
                                      "assets_dir",
@@ -1095,7 +1120,7 @@
                   },
                   {
                       "name":  "kdenlive_clean_motion_cache",
-                      "description":  "Audita e limpa arquivos órfãos e sobras temporárias (.effectcraft-cleanup-*) em .\u003cprojeto\u003e.motion_cache/, preservando tudo que está referenciado no .kdenlive atual e (opcionalmente) nos snapshots de histórico.",
+                      "description":  "Audita e limpa arquivos órfãos e sobras temporárias (.effectcraft-cleanup-*) em .<projeto>.motion_cache/, preservando tudo que está referenciado no .kdenlive atual e (opcionalmente) nos snapshots de histórico.",
                       "required":  "project_path",
                       "params":  [
                                      "dry_run",
@@ -1138,7 +1163,7 @@
                   },
                   {
                       "name":  "kdenlive_sync_motion_graphics",
-                      "description":  "Gera e posiciona motion graphics EffectCraft sincronizados automaticamente com marcadores/capítulos do projeto (\u0027markers\u0027), batidas detectadas no áudio (\u0027beats\u0027) ou legendas cinéticas a partir de um arquivo .srt (\u0027subtitles\u0027).",
+                      "description":  "Gera e posiciona motion graphics EffectCraft sincronizados automaticamente com marcadores/capítulos do projeto ('markers'), batidas detectadas no áudio ('beats') ou legendas cinéticas a partir de um arquivo .srt ('subtitles').",
                       "required":  [
                                        "project_path",
                                        "mode"
@@ -1249,7 +1274,7 @@
                   },
                   {
                       "name":  "kdenlive_fetch_asset",
-                      "description":  "Busca ou baixa assets de provedores externos OFICIAIS e OPCIONAIS (desligados por padrão; requer opt-in em ~/.kdenlive-mcp/libraries.json). Onda 1 zero-auth: kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie. Salva cache local + sidecar .meta.json de licença/créditos.",
+                      "description":  "Busca ou baixa assets de provedores externos OFICIAIS e OPCIONAIS (desligados por padrão; requer opt-in em ~/.kdenlive-mcp/libraries.json). Onda 1 zero-auth: kde_store, polyhaven, ambientcg, fontsource, openverse, noto_lottie. BYOK: pexels (photo/video), pixabay (video ou sfx com PIXABAY_AUDIO_CATALOG), freesound (prévias SFX). Repita category no download. Salva cache local + sidecar .meta.json de licença/créditos.",
                       "required":  "provider",
                       "params":  [
                                      "action",
@@ -1278,7 +1303,7 @@
                   },
                   {
                       "name":  "kdenlive_add_speed_ramp",
-                      "description":  "Aplica speed ramp (curva de velocidade variável) ou reprodução reversa usando MLT \u003cchain\u003e com link nativo \u0027timeremap\u0027, por keyframes explícitos ou presets (ramp_in, ramp_out, pulse_fast, slow_mo_dip, reverse).",
+                      "description":  "Aplica speed ramp (curva de velocidade variável) ou reprodução reversa usando MLT <chain> com link nativo 'timeremap', por keyframes explícitos ou presets (ramp_in, ramp_out, pulse_fast, slow_mo_dip, reverse).",
                       "required":  "project_path",
                       "params":  [
                                      "entry_index",
@@ -1300,7 +1325,7 @@
                   },
                   {
                       "name":  "kdenlive_add_freeze_frame",
-                      "description":  "Congela um frame no instante at_tc por duration_s segundos (modo \u0027insert\u0027 divide o clipe e insere o segmento congelado sincronizando áudio via auto_link/linked_tracks; modo \u0027filter\u0027 aplica o filtro MLT \u0027freeze\u0027 no local).",
+                      "description":  "Congela um frame no instante at_tc por duration_s segundos (modo 'insert' divide o clipe e insere o segmento congelado sincronizando áudio via auto_link/linked_tracks; modo 'filter' aplica o filtro MLT 'freeze' no local).",
                       "required":  [
                                        "project_path",
                                        "at_tc"
@@ -1320,7 +1345,7 @@
                   },
                   {
                       "name":  "kdenlive_add_lottie_animation",
-                      "description":  "Insere animação vetorial Lottie/Glaxnimate (.json, .lottie, .rawr) diretamente via producer nativo RGBA \u0027glaxnimate\u0027 com alpha-over (qtblend), sem precisar renderizar ProRes intermediário.",
+                      "description":  "Insere animação vetorial Lottie/Glaxnimate (.json, .lottie, .rawr) diretamente via producer nativo RGBA 'glaxnimate' com alpha-over (qtblend), sem precisar renderizar ProRes intermediário.",
                       "required":  [
                                        "project_path",
                                        "lottie_path"
@@ -1434,7 +1459,7 @@
                   },
                   {
                       "name":  "kdenlive_smart_reframe",
-                      "description":  "Reenquadra vídeo para 9:16, 1:1, 4:5 ou 16:9 sem barras pretas, usando fundo desfocado (mode=\u0027blur_bg\u0027 via pillar_echo) ou corte/pan com foco animável (mode=\u0027crop_pan\u0027 via qtblend).",
+                      "description":  "Reenquadra vídeo para 9:16, 1:1, 4:5 ou 16:9 sem barras pretas, usando fundo desfocado (mode='blur_bg' via pillar_echo) ou corte/pan com foco animável (mode='crop_pan' via qtblend). Use track_subject com keyframes_xy ou tracking_json_path e update_project_profile=true para converter o projeto.",
                       "required":  [
                                        "project_path",
                                        "target_aspect"
@@ -1445,10 +1470,13 @@
                                      "focus_points",
                                      "focus_x",
                                      "focus_y",
+                                     "keyframes_xy",
                                      "mode",
                                      "project_path",
+                                     "smoothing",
                                      "target_aspect",
                                      "track",
+                                     "tracking_json_path",
                                      "update_project_profile",
                                      "zoom"
                                  ]
@@ -1468,7 +1496,7 @@
                   },
                   {
                       "name":  "kdenlive_archive_project",
-                      "description":  "Empacota o projeto .kdenlive e todas as mídias/LUTs/legendas/lumas referenciadas em um diretório portátil autossuficiente (output_dir/media/...), reescrevendo caminhos relativos com \u003cmlt root\u003e e podendo podar clipes não usados do bin.",
+                      "description":  "Empacota o projeto .kdenlive e todas as mídias/LUTs/legendas/lumas referenciadas em um diretório portátil autossuficiente (output_dir/media/...), reescrevendo caminhos relativos com <mlt root> e podendo podar clipes não usados do bin.",
                       "required":  [
                                        "project_path",
                                        "output_dir"
@@ -1615,6 +1643,42 @@
                                      "slide_duration_s",
                                      "track",
                                      "transition_s"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_apply_film_emulation",
+                      "description":  "Exporta filmcraft_path (.fcproj) ou usa media_path como fallback. Aplica halation e grain (0..1) com FFmpeg e reimporta.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "dry_run",
+                                     "filmcraft_path",
+                                     "grain",
+                                     "halation",
+                                     "install_mode",
+                                     "media_path",
+                                     "position_tc",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_import_design_overlay",
+                      "description":  "Exporta página DesignCraft ou artboard FigCraft como PNG RGBA em V2+.",
+                      "required":  [
+                                       "project_path",
+                                       "design_path"
+                                   ],
+                      "params":  [
+                                     "app",
+                                     "artboard",
+                                     "design_path",
+                                     "dry_run",
+                                     "duration_s",
+                                     "install_mode",
+                                     "page",
+                                     "position_tc",
+                                     "project_path",
+                                     "track"
                                  ]
                   },
                   {
@@ -1826,8 +1890,261 @@
                                      "hw_accel",
                                      "output_dir",
                                      "project_path",
+                                     "soft_sub_track",
                                      "stop_on_error",
                                      "validate_first"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_edit_by_transcript",
+                      "description":  "Remove palavras e intervalos em sincronia, com fades de áudio.",
+                      "required":  [
+                                       "project_path",
+                                       "transcript_json_path"
+                                   ],
+                      "params":  [
+                                     "auto_link",
+                                     "dry_run",
+                                     "filler_words",
+                                     "linked_tracks",
+                                     "micro_fade_ms",
+                                     "project_path",
+                                     "remove_fillers",
+                                     "remove_ranges",
+                                     "track",
+                                     "transcript_json_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_auto_switch_multicam",
+                      "description":  "Alterna câmeras por energia de fala nas faixas pareadas.",
+                      "required":  [
+                                       "project_path",
+                                       "audio_tracks",
+                                       "video_tracks"
+                                   ],
+                      "params":  [
+                                     "audio_tracks",
+                                     "both_speaking_wide",
+                                     "dry_run",
+                                     "l_cut_s",
+                                     "min_hold_s",
+                                     "project_path",
+                                     "video_tracks",
+                                     "wide_track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_jl_cut",
+                      "description":  "Estende o áudio antes (J) ou depois (L) do vídeo.",
+                      "required":  [
+                                       "project_path",
+                                       "kind",
+                                       "offset_s",
+                                       "track",
+                                       "audio_track",
+                                       "entry_index"
+                                   ],
+                      "params":  [
+                                     "audio_track",
+                                     "entry_index",
+                                     "kind",
+                                     "offset_s",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_match_color",
+                      "description":  "Aproxima luminância, temperatura e saturação de um quadro.",
+                      "required":  [
+                                       "project_path",
+                                       "reference_path",
+                                       "entry_index"
+                                   ],
+                      "params":  [
+                                     "dry_run",
+                                     "entry_index",
+                                     "project_path",
+                                     "reference_path",
+                                     "reference_s",
+                                     "strength",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_assemble_on_beats",
+                      "description":  "Monta mídia entre batidas consecutivas com fades nas pontas.",
+                      "required":  [
+                                       "project_path",
+                                       "media_paths"
+                                   ],
+                      "params":  [
+                                     "audio_path",
+                                     "beat_times_s",
+                                     "media_paths",
+                                     "min_clip_s",
+                                     "project_path",
+                                     "track",
+                                     "transition_s"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_add_mask",
+                      "description":  "Spotlight em coordenadas normalizadas de centro e tamanho.",
+                      "required":  [
+                                       "project_path",
+                                       "shape"
+                                   ],
+                      "params":  [
+                                     "dim_background",
+                                     "entry_index",
+                                     "height",
+                                     "invert",
+                                     "project_path",
+                                     "shape",
+                                     "softness",
+                                     "track",
+                                     "width",
+                                     "x",
+                                     "y"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_manage_brand_kit",
+                      "description":  "Gerencia kits locais e aplica padrões ao projeto e LUT à faixa.",
+                      "required":  "action",
+                      "params":  [
+                                     "action",
+                                     "id",
+                                     "kit",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_detect_highlights",
+                      "description":  "Ranqueia trechos sem sobreposição por fala, RMS e cortes. Padrões de 8 a 45 segundos.",
+                      "required":  [
+                                       "transcript_json_path",
+                                       "media_path"
+                                   ],
+                      "params":  [
+                                     "max_s",
+                                     "media_path",
+                                     "min_s",
+                                     "top_n",
+                                     "transcript_json_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_suggest_broll",
+                      "description":  "Pesquisa footage local por segmento. provider envia termos ao serviço habilitado. apply exige project_path e insere apenas arquivos locais sem áudio em V2.",
+                      "required":  "transcript_json_path",
+                      "params":  [
+                                     "apply",
+                                     "library",
+                                     "project_path",
+                                     "provider",
+                                     "top_n",
+                                     "transcript_json_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_close_gaps",
+                      "description":  "Remove todas as lacunas (<blank>) de uma faixa fechando o espaço entre clipes (ripple), com suporte opcional a linked_tracks / auto_link para manter sincronia A/V.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "auto_link",
+                                     "linked_tracks",
+                                     "min_gap_s",
+                                     "project_path",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_copy_attributes",
+                      "description":  "Copia filtros (cor, grade, transformação, efeitos) de um clipe referência para outros clipes da faixa destino (ou apenas clipes do mesmo producer_id).",
+                      "required":  [
+                                       "project_path",
+                                       "source_entry_index"
+                                   ],
+                      "params":  [
+                                     "project_path",
+                                     "replace_existing",
+                                     "same_producer_only",
+                                     "services",
+                                     "source_entry_index",
+                                     "source_track",
+                                     "target_entry_indices",
+                                     "target_track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_diff_project",
+                      "description":  "Compara um projeto .kdenlive contra outro arquivo .kdenlive ou contra um snapshot automático em .<projeto>.kdenlive.history/, retornando delta de duração, faixas, clipes, filtros e marcadores.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "other_project_path",
+                                     "project_path",
+                                     "snapshot_id",
+                                     "steps_back"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_clean_cache",
+                      "description":  "Inspeciona e limpa caches associados a um projeto .kdenlive (motion_cache, history, redo, proxies, vfx_cache) com dry_run=true por padrão e relatório de MB liberáveis.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "categories",
+                                     "dry_run",
+                                     "keep_latest_snapshots",
+                                     "project_path"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_open_timeline_ui",
+                      "description":  "Abre o MCP App interativo Kdenlive Timeline Studio (inline no chat, painel lateral aux_pane ou sidebar global) com timeline multi-faixa, monitor melt com scrubbing, validação ao vivo e ações rápidas. Todos os parâmetros são opcionais.",
+                      "required":  null,
+                      "params":  [
+                                     "focus_time_s",
+                                     "project_path",
+                                     "search_dir"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_ui_render_frame",
+                      "description":  "App-only: renderiza um frame do projeto .kdenlive via melt (normal, split Antes/Depois ou scopes RGB) e retorna data_url para o monitor do MCP App.",
+                      "required":  "project_path",
+                      "params":  [
+                                     "mode",
+                                     "project_path",
+                                     "split_position",
+                                     "time_tc"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_ui_quick_action",
+                      "description":  "App-only: executa ações rápidas diretas do MCP App (reload, undo, redo, promote_drafts, toggle_mute, toggle_hide, remove_clip, close_gaps, open_in_kdenlive) e devolve o estado atualizado da timeline.",
+                      "required":  [
+                                       "project_path",
+                                       "action"
+                                   ],
+                      "params":  [
+                                     "action",
+                                     "entry_index",
+                                     "project_path",
+                                     "ripple",
+                                     "track"
+                                 ]
+                  },
+                  {
+                      "name":  "kdenlive_ui_list_projects",
+                      "description":  "App-only: lista projetos .kdenlive recentes no workspace e pastas padrão para o seletor do MCP App.",
+                      "required":  null,
+                      "params":  [
+                                     "limit",
+                                     "search_dir"
                                  ]
                   }
               ],
